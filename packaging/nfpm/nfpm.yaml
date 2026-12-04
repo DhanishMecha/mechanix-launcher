@@ -41,3 +41,14 @@ contents:
     type: config|noreplace
     file_info:
       mode: 0644
+
+  # The desktop portal backend, served by the launcher.
+  - src: ./crates/portal/resources/mechanix.portal
+    dst: /usr/share/xdg-desktop-portal/portals/mechanix.portal
+    file_info:
+      mode: 0644
+
+  - src: ./crates/portal/resources/mechanix-portals.conf
+    dst: /usr/share/xdg-desktop-portal/mechanix-portals.conf
+    file_info:
+      mode: 0644
