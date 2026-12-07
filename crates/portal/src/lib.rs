@@ -5,7 +5,8 @@
 //! [`BUS_NAME`] on the session bus and serves each portal interface at
 //! [`PORTAL_PATH`]:
 //!
-//! - `appchooser`: `org.freedesktop.impl.portal.AppChooser`.
+//! - `appchooser`: `org.freedesktop.impl.portal.AppChooser`;
+//! - `notification`: `org.freedesktop.impl.portal.Notification`.
 //!
 //! The frontend finds this backend through `resources/mechanix.portal`,
 //! and picks it for the interfaces `resources/mechanix-portals.conf`
@@ -14,6 +15,7 @@
 
 mod appchooser;
 mod name;
+mod notification;
 
 use mecha_wayland::prelude::*;
 
@@ -30,7 +32,9 @@ pub struct PortalModule;
 impl Module for PortalModule {
     fn install(self, app: &mut App) {
         // Served before the name is asked for, so no call finds it missing.
-        if !appchooser::install(app, BusId::Session) {
+        let chooser = appchooser::install(app, BusId::Session);
+        let notification = notification::install(app, BusId::Session);
+        if !chooser && !notification {
             return;
         }
         name::install(app, BusId::Session);
