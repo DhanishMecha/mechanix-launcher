@@ -4,6 +4,8 @@ use services::{KeepAwake, KeepAwakeModule};
 use super::*;
 
 const FRONTEND: &str = ":1.9";
+/// A second frontend, as after a restart while the first is still going.
+const RESTARTED: &str = ":1.10";
 const HANDLE: &str = "/org/freedesktop/portal/desktop/request/1_9/t";
 const OTHER: &str = "/org/freedesktop/portal/desktop/request/1_9/u";
 const SESSION: &str = "/org/freedesktop/portal/desktop/session/1_9/s";
@@ -41,11 +43,37 @@ fn ask(bus: &mut FakeBus, msg: Message) -> Message {
 }
 
 fn inhibit(bus: &mut FakeBus, handle: &str, app_id: &str, flags: u32) -> Message {
+    inhibit_from(bus, FRONTEND, handle, app_id, flags)
+}
+
+fn inhibit_from(
+    bus: &mut FakeBus,
+    sender: &'static str,
+    handle: &str,
+    app_id: &str,
+    flags: u32,
+) -> Message {
     let options = Options::from([("reason".to_owned(), Value::Str("Playing".into()))]);
     ask(
         bus,
-        call("Inhibit").with_body(&(path(handle), app_id, "", flags, options)),
+        call("Inhibit")
+            .with_sender(sender)
+            .with_body(&(path(handle), app_id, "", flags, options)),
     )
+}
+
+/// `name` leaves the bus.
+fn leave(bus: &mut FakeBus, name: &'static str) {
+    bus.send(
+        Message::signal(
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+        )
+        .with_sender("org.freedesktop.DBus")
+        .with_body(&(name, name, "")),
+    );
+    bus.turn();
 }
 
 /// The frontend closes the `Request` at `handle`.
@@ -106,6 +134,37 @@ fn closing_one_inhibit_keeps_the_others() {
 
     close(&mut bus, HANDLE);
     assert_eq!(holds(&bus), video());
+}
+
+#[test]
+fn the_frontend_leaving_releases_its_inhibits() {
+    let mut bus = backend();
+    inhibit_from(&mut bus, FRONTEND, HANDLE, VIDEO, IDLE);
+    inhibit_from(&mut bus, FRONTEND, OTHER, VIDEO, IDLE);
+    const MUSIC: &str = "/org/freedesktop/portal/desktop/request/1_10/m";
+    inhibit_from(&mut bus, RESTARTED, MUSIC, "org.example.Music", IDLE);
+
+    leave(&mut bus, FRONTEND);
+
+    assert_eq!(
+        holds(&bus),
+        [("org.example.Music".into(), vec!["Playing".into()])]
+    );
+    assert!(error(&close(&mut bus, HANDLE)).is_some(), "its requests go");
+    assert!(error(&close(&mut bus, OTHER)).is_some());
+    assert_eq!(error(&close(&mut bus, MUSIC)), None, "the other's stays");
+    assert_eq!(holds(&bus), []);
+}
+
+#[test]
+fn another_name_leaving_changes_nothing() {
+    let mut bus = backend();
+    inhibit(&mut bus, HANDLE, VIDEO, IDLE);
+
+    leave(&mut bus, ":1.42");
+
+    assert_eq!(holds(&bus), video());
+    assert_eq!(error(&close(&mut bus, HANDLE)), None);
 }
 
 #[test]

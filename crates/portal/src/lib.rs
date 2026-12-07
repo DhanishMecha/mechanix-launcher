@@ -8,10 +8,10 @@
 //! - `appchooser`: `org.freedesktop.impl.portal.AppChooser`.
 //! - `inhibit`: `org.freedesktop.impl.portal.Inhibit`.
 //!
-//! The frontend finds this backend through `resources/mechanix.portal`,
-//! and picks it for the interfaces `resources/mechanix-portals.conf`
-//! names, when `XDG_CURRENT_DESKTOP=mechanix`. See `plan.md` for what
-//! comes next.
+//! The frontend finds this backend through `mechanix.portal`, and picks it
+//! for the interfaces `mechanix-portals.conf` names, when
+//! `XDG_CURRENT_DESKTOP=mechanix`. Both files are shipped by
+//! `mechanix-session`.
 
 mod appchooser;
 mod inhibit;

@@ -10,6 +10,9 @@
 //!   answers `2` (failed): no monitor is made yet. `StateChanged` is
 //!   declared, not yet emitted.
 //! - `QueryEndResponse(o session_handle)` is answered and does nothing.
+//!
+//! The frontend leaving the bus (a crash, a restart) releases every
+//! inhibit it asked for: nobody is left to `Close` them.
 
 use std::collections::HashMap;
 
@@ -35,8 +38,19 @@ type Options = HashMap<String, Value>;
 struct Backend {
     bus: BusId,
     export: Option<ExportId>,
-    /// The inhibits held: each one's `Request` and its handle.
-    held: Vec<(ExportId, String)>,
+    /// `NameOwnerChanged` for names that lost their owner.
+    vanished: Option<MatchId>,
+    held: Vec<Held>,
+}
+
+/// An inhibit being held.
+struct Held {
+    /// Its `Request`.
+    request: ExportId,
+    /// Its handle, also the key of its hold.
+    handle: String,
+    /// The unique name of the frontend that asked for it.
+    sender: String,
 }
 impl Resource for Backend {}
 
@@ -45,7 +59,7 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
     if app.has_resource::<Backend>() {
         return app.resource::<Backend>().export.is_some();
     }
-    let export = {
+    let (export, vanished) = {
         let mut dbus = app.resource_mut::<DBus>();
         match dbus.bus(bus) {
             Some(mut b) => {
@@ -54,13 +68,22 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
                     .method("CreateMonitor", "ooss", "u")
                     .method("QueryEndResponse", "o", "")
                     .signal("StateChanged", "oa{sv}");
-                b.export(PORTAL_PATH, spec)
+                let export = b
+                    .export(PORTAL_PATH, spec)
                     .inspect_err(|e| tracing::error!("portal: exporting Inhibit: {e:?}"))
-                    .ok()
+                    .ok();
+                let vanished = b.add_match(
+                    MatchRule::signal()
+                        .sender("org.freedesktop.DBus")
+                        .interface("org.freedesktop.DBus")
+                        .member("NameOwnerChanged")
+                        .arg(2, ""),
+                );
+                (export, Some(vanished))
             }
             None => {
                 tracing::error!("portal: the session bus is not connected, no inhibit");
-                None
+                (None, None)
             }
         }
     };
@@ -68,16 +91,17 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
     app.insert_resource(Backend {
         bus,
         export,
+        vanished,
         held: Vec::new(),
     });
-    app.system(on_call);
+    app.system(on_call).system(on_vanished);
     exported
 }
 
 fn on_call(app: &mut App, e: &MethodCallReceived) {
     let (ours, request) = {
         let backend = app.resource::<Backend>();
-        let request = backend.held.iter().position(|(id, _)| *id == e.export);
+        let request = backend.held.iter().position(|h| h.request == e.export);
         (backend.export == Some(e.export), request)
     };
     if ours {
@@ -118,7 +142,7 @@ fn inhibit(app: &mut App, call: &IncomingCall) {
         .resource::<Backend>()
         .held
         .iter()
-        .any(|(_, h)| h == handle.as_str())
+        .any(|h| h.handle == handle.as_str())
     {
         Some("Handle already in use")
     } else {
@@ -146,9 +170,14 @@ fn inhibit(app: &mut App, call: &IncomingCall) {
         return;
     };
     let key = handle.as_str().to_owned();
-    app.resource_mut::<Backend>()
-        .held
-        .push((request, key.clone()));
+    app.resource_mut::<Backend>().held.push(Held {
+        request,
+        handle: key.clone(),
+        sender: call
+            .sender()
+            .map(|s| s.as_str().to_owned())
+            .unwrap_or_default(),
+    });
     app.signal(HoldAwake {
         key,
         app: app_id,
@@ -157,15 +186,50 @@ fn inhibit(app: &mut App, call: &IncomingCall) {
     app.resource_mut::<DBus>().reply(call, &());
 }
 
-/// The frontend closed the `i`th inhibit: let go of it, and take its
-/// `Request` off the bus.
+/// The frontend closed the `i`th inhibit: let go of it.
 fn close(app: &mut App, i: usize) {
-    let (request, key) = app.resource_mut::<Backend>().held.swap_remove(i);
-    tracing::info!("portal: inhibit {key} closed");
-    if let Some(mut b) = app.resource_mut::<DBus>().bus(request.bus) {
-        b.unexport(request);
+    let held = app.resource_mut::<Backend>().held.swap_remove(i);
+    tracing::info!("portal: inhibit {} closed", held.handle);
+    release(app, held);
+}
+
+/// A name left the bus: if it was a frontend, let go of its inhibits.
+fn on_vanished(app: &mut App, e: &SignalReceived) {
+    let ours = {
+        let backend = app.resource::<Backend>();
+        e.bus == backend.bus && backend.vanished.is_some_and(|m| e.matches.contains(&m))
+    };
+    if !ours {
+        return;
     }
-    app.signal(ReleaseAwake { key });
+    let Ok((name, _, _)) = e.msg.body::<(String, String, String)>() else {
+        return;
+    };
+    let gone: Vec<Held> = {
+        let mut backend = app.resource_mut::<Backend>();
+        let (gone, kept) = std::mem::take(&mut backend.held)
+            .into_iter()
+            .partition(|h| h.sender == name);
+        backend.held = kept;
+        gone
+    };
+    if !gone.is_empty() {
+        tracing::warn!(
+            "portal: the frontend {name} left the bus: releasing {} inhibit(s)",
+            gone.len()
+        );
+    }
+    for held in gone {
+        release(app, held);
+    }
+}
+
+/// Take `held`'s `Request` off the bus and let go of its hold.
+fn release(app: &mut App, held: Held) {
+    if let Some(mut b) = app.resource_mut::<DBus>().bus(held.request.bus) {
+        b.unexport(held.request);
+    }
+    app.signal(ReleaseAwake { key: held.handle });
 }
 
 fn create_monitor(app: &mut App, call: &IncomingCall) {
