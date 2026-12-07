@@ -1,8 +1,8 @@
 //! `org.freedesktop.impl.portal.Inhibit`: apps asking that the screen
 //! not blank while they need it, and watching the session's state.
 //!
-//! See `inhibit-plan.md`. For now the calls are logged and answered;
-//! nothing is held yet.
+//! See `inhibit-plan.md`. Idle inhibits hold the screen awake through
+//! `services::KeepAwake`; monitors are not made yet.
 
 mod bus;
 

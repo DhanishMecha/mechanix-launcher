@@ -8,6 +8,7 @@ apps.workspace = true
 assets.workspace = true
 mecha-wayland.workspace = true
 prompt-queue.workspace = true
+services.workspace = true
 tracing = "0.1"
 
 [dev-dependencies]
