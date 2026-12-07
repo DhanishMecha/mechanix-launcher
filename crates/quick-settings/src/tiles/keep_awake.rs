@@ -1,5 +1,7 @@
 //! Keep awake: a tap keeps the screen on for the user, or stops. While on,
 //! the screen never blanks and the system never suspends for being idle.
+//! An app keeping it on (a video player, through the ScreenSaver or the
+//! Inhibit portal) shows as "Kept on"; the tap still only sets the user's.
 
 use mecha_wayland::mechanix_widgets::prelude::{Text, TextContextExt, TextVariant, text};
 use mecha_wayland::prelude::*;
@@ -75,9 +77,31 @@ impl Widget for KeepAwakeTile {
     }
 }
 
+/// Who keeps the screen on, as the tile shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// The user: filled, with a dot.
+    User,
+    /// Only apps: a dot, not filled.
+    Apps,
+    /// Nobody.
+    Auto,
+}
+
+fn look(keep_awake: &KeepAwake) -> Look {
+    if keep_awake.user {
+        Look::User
+    } else if keep_awake.any() {
+        Look::Apps
+    } else {
+        Look::Auto
+    }
+}
+
 /// Look like the Bluetooth tile: filled with a dot while on.
 fn show(ctx: &mut Context<'_, KeepAwakeTile>) {
-    let (on, borders) = (user(ctx), ctx.me().borders);
+    let (look, borders) = (look(ctx.resource::<KeepAwake>()), ctx.me().borders);
+    let on = look == Look::User;
     let bg = if on {
         ctx.color(ColorRole::Surface)
     } else {
@@ -85,16 +109,47 @@ fn show(ctx: &mut Context<'_, KeepAwakeTile>) {
     };
     let border = ctx.color(ColorRole::SecondaryFixedDim);
     ctx.set_paint(Paint::Quad(tile_quad(bg, border, borders)));
-    let dot = if on {
+    let dot = if look != Look::Auto {
         Paint::Quad(Quad::new(ctx.color(ColorRole::Primary)).radius(DOT_RADIUS))
     } else {
         Paint::None
     };
     let (name, d) = (ctx.me().name, ctx.me().dot);
     if let Some(mut t) = ctx.at(name) {
-        t.set_text(if on { "Stay on" } else { "Auto" });
+        t.set_text(match look {
+            Look::User => "Stay on",
+            Look::Apps => "Kept on",
+            Look::Auto => "Auto",
+        });
     }
     if let Some(mut d) = ctx.at(d) {
         d.set_paint(dot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use services::AppHold;
+
+    use super::*;
+
+    fn keep_awake(user: bool, apps: usize) -> KeepAwake {
+        let hold = AppHold {
+            owner: String::new(),
+            app: "org.example.Video".into(),
+            reasons: vec!["Playing".into()],
+        };
+        KeepAwake {
+            user,
+            apps: vec![hold; apps],
+        }
+    }
+
+    #[test]
+    fn the_user_comes_first_then_apps() {
+        assert_eq!(look(&keep_awake(false, 0)), Look::Auto);
+        assert_eq!(look(&keep_awake(false, 1)), Look::Apps);
+        assert_eq!(look(&keep_awake(true, 0)), Look::User);
+        assert_eq!(look(&keep_awake(true, 2)), Look::User);
     }
 }

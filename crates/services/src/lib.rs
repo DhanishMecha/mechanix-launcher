@@ -19,7 +19,7 @@ pub use bluetooth::{
 pub use display::{
     BrightnessChanged, DisplayModule, MAX_BRIGHTNESS, MIN_BRIGHTNESS, SetBrightness,
 };
-pub use keep_awake::{AppHold, KeepAwake, KeepAwakeModule, SetKeepAwake};
+pub use keep_awake::{AppHold, HoldAwake, KeepAwake, KeepAwakeModule, ReleaseAwake, SetKeepAwake};
 pub use keys::{Key, KeyAction, grab_key};
 pub use mpris::MprisModule;
 pub use network_manager::{APUpdate, NetworkManagerModule, SetWifiEnabled, StateUpdate, WifiState};

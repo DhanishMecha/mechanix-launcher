@@ -9,6 +9,8 @@
 //!   `/org/freedesktop/ScreenSaver` and `/ScreenSaver`. Only the inhibit
 //!   calls, `GetActive` and `ActiveChanged` are served: the screen saver
 //!   is active while the session is locked ([`SessionLockChanged`]).
+//! - Other parts of the launcher (the Inhibit portal) hold it for an app
+//!   with [`HoldAwake`], and let go with [`ReleaseAwake`].
 //!
 //! FIXME: `org.freedesktop.PowerManagement.Inhibit` isn't served. An app
 //! that only asks it to keep the system awake (no suspend, the screen may
@@ -44,6 +46,7 @@ impl KeepAwake {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppHold {
     /// The app's unique bus name: the same while it stays on the bus.
+    /// Empty for holds from inside the launcher ([`HoldAwake`]).
     pub owner: String,
     /// The name it gave.
     pub app: String,
@@ -55,6 +58,31 @@ pub struct AppHold {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetKeepAwake(pub bool);
 impl Signal for SetKeepAwake {}
+
+/// Keep the screen awake for `app`, giving `reason`, until a
+/// [`ReleaseAwake`] with the same `key`. Holding a `key` again replaces its
+/// hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldAwake {
+    pub key: String,
+    pub app: String,
+    pub reason: String,
+}
+impl Signal for HoldAwake {}
+
+/// Let go of the [`HoldAwake`] with `key`, if there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAwake {
+    pub key: String,
+}
+impl Signal for ReleaseAwake {}
+
+/// A [`HoldAwake`] not yet released.
+struct Hold {
+    key: String,
+    app: String,
+    reason: String,
+}
 
 struct Inhibit {
     cookie: u32,
@@ -70,6 +98,8 @@ struct ScreenSaver {
     vanished: MatchId,
     next_cookie: u32,
     inhibits: Vec<Inhibit>,
+    /// The holds from inside the launcher, in the order they were taken.
+    holds: Vec<Hold>,
     /// The session is locked: what `GetActive` says.
     active: bool,
 }
@@ -117,11 +147,14 @@ impl Module for KeepAwakeModule {
             vanished,
             next_cookie: 1,
             inhibits: Vec::new(),
+            holds: Vec::new(),
             active: false,
         });
         app.system(on_call)
             .system(on_vanished)
             .system(on_lock_changed)
+            .system(on_hold)
+            .system(on_release)
             .system(|app, e: &SetKeepAwake| {
                 if app.resource::<KeepAwake>().user != e.0 {
                     app.resource_mut::<KeepAwake>().user = e.0;
@@ -199,19 +232,46 @@ fn on_vanished(app: &mut App, e: &SignalReceived) {
     update_apps(app);
 }
 
-/// Group the inhibits by app into [`KeepAwake::apps`], if that changed.
+fn on_hold(app: &mut App, e: &HoldAwake) {
+    let hold = Hold {
+        key: e.key.clone(),
+        app: e.app.clone(),
+        reason: e.reason.clone(),
+    };
+    {
+        let mut ss = app.resource_mut::<ScreenSaver>();
+        match ss.holds.iter_mut().find(|h| h.key == e.key) {
+            Some(held) => *held = hold,
+            None => ss.holds.push(hold),
+        }
+    }
+    update_apps(app);
+}
+
+fn on_release(app: &mut App, e: &ReleaseAwake) {
+    app.resource_mut::<ScreenSaver>()
+        .holds
+        .retain(|h| h.key != e.key);
+    update_apps(app);
+}
+
+/// Group the inhibits, then the holds, by app into [`KeepAwake::apps`], if
+/// that changed.
 fn update_apps(app: &mut App) {
     let mut apps: Vec<AppHold> = Vec::new();
-    for i in &app.resource::<ScreenSaver>().inhibits {
-        match apps
-            .iter_mut()
-            .find(|h| h.owner == i.owner && h.app == i.app)
-        {
-            Some(h) => h.reasons.push(i.reason.clone()),
+    let ss = app.resource::<ScreenSaver>();
+    let inhibits = ss
+        .inhibits
+        .iter()
+        .map(|i| (&i.owner[..], &i.app, &i.reason));
+    let holds = ss.holds.iter().map(|h| ("", &h.app, &h.reason));
+    for (owner, name, reason) in inhibits.chain(holds) {
+        match apps.iter_mut().find(|h| h.owner == owner && &h.app == name) {
+            Some(h) => h.reasons.push(reason.clone()),
             None => apps.push(AppHold {
-                owner: i.owner.clone(),
-                app: i.app.clone(),
-                reasons: vec![i.reason.clone()],
+                owner: owner.to_owned(),
+                app: name.clone(),
+                reasons: vec![reason.clone()],
             }),
         }
     }
@@ -304,6 +364,101 @@ mod tests {
             .body::<(bool,)>()
             .unwrap();
         assert!(!active);
+    }
+
+    fn hold(key: &str, app: &str, reason: &str) -> HoldAwake {
+        HoldAwake {
+            key: key.into(),
+            app: app.into(),
+            reason: reason.into(),
+        }
+    }
+
+    fn release(key: &str) -> ReleaseAwake {
+        ReleaseAwake { key: key.into() }
+    }
+
+    fn keep_awake() -> FakeBus {
+        let mut bus = FakeBus::new();
+        bus.app.add_module(KeepAwakeModule);
+        bus.turn();
+        bus.received();
+        bus
+    }
+
+    #[test]
+    fn holds_keep_it_awake_until_released() {
+        let mut bus = keep_awake();
+
+        bus.app.signal(hold("a", "org.example.Video", "Playing"));
+        bus.turn();
+        assert_eq!(apps(&bus), [("org.example.Video", vec!["Playing"])]);
+        assert!(bus.app.resource::<KeepAwake>().any());
+
+        bus.app.signal(release("a"));
+        bus.turn();
+        assert_eq!(apps(&bus), []);
+        assert!(!bus.app.resource::<KeepAwake>().any());
+    }
+
+    #[test]
+    fn holding_a_key_again_replaces_its_hold() {
+        let mut bus = keep_awake();
+        bus.app.signal(hold("a", "org.example.Video", "Playing"));
+        bus.app.signal(hold("a", "org.example.Video", "Buffering"));
+        bus.app.signal(hold("b", "org.example.Video", "Casting"));
+        bus.turn();
+        assert_eq!(
+            apps(&bus),
+            [("org.example.Video", vec!["Buffering", "Casting"])]
+        );
+
+        bus.app.signal(release("a"));
+        bus.turn();
+        assert_eq!(apps(&bus), [("org.example.Video", vec!["Casting"])]);
+    }
+
+    #[test]
+    fn releasing_an_unknown_key_changes_nothing() {
+        let mut bus = keep_awake();
+        bus.app.signal(hold("a", "org.example.Video", "Playing"));
+        bus.app.signal(release("z"));
+        bus.turn();
+        assert_eq!(apps(&bus), [("org.example.Video", vec!["Playing"])]);
+    }
+
+    #[test]
+    fn holds_and_screen_saver_inhibits_go_their_own_ways() {
+        let mut bus = keep_awake();
+        bus.send(call(":1.7", PATHS[0], "Inhibit").with_body(&("mpv", "Video")));
+        let first = cookie(&mut bus);
+        bus.app.signal(hold("a", "mpv", "Portal"));
+        bus.turn();
+        // The same name, but one from the bus and one from inside: two.
+        assert_eq!(
+            apps(&bus),
+            [("mpv", vec!["Video"]), ("mpv", vec!["Portal"])]
+        );
+
+        bus.send(call(":1.7", PATHS[0], "UnInhibit").with_body(&(first,)));
+        bus.turn();
+        bus.expect(MessageKind::MethodReturn);
+        assert_eq!(apps(&bus), [("mpv", vec!["Portal"])]);
+
+        // The app leaving the bus takes only its own inhibits.
+        bus.send(call(":1.7", PATHS[0], "Inhibit").with_body(&("mpv", "Video")));
+        cookie(&mut bus);
+        bus.send(
+            Message::signal(
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameOwnerChanged",
+            )
+            .with_sender("org.freedesktop.DBus")
+            .with_body(&(":1.7", ":1.7", "")),
+        );
+        bus.turn();
+        assert_eq!(apps(&bus), [("mpv", vec!["Portal"])]);
     }
 
     #[test]
