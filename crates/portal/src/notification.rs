@@ -2,16 +2,25 @@
 //! through the portal.
 //!
 //! The frontend passes each app's `AddNotification` and
-//! `RemoveNotification` on, with the app's ID. For now they are only
-//! logged: no card is shown yet.
+//! `RemoveNotification` on, with the app's ID; they become the
+//! notifications panel's `PostNotification` and `WithdrawNotification`.
 //!
 //! - `bus`: the interface.
+//! - `parse`: the portal's notification as a card.
+//! - `sender`: the sending app's name and icon.
 
 mod bus;
+mod parse;
+mod sender;
 
 use mecha_wayland::prelude::*;
 
 /// Serve the interface on `bus`; false if exporting failed.
 pub(crate) fn install(app: &mut App, bus: BusId) -> bool {
+    let (data_dirs, icon_dirs) = apps::host_sources();
+    app.insert_resource(sender::Installed {
+        data_dirs,
+        icon_dirs,
+    });
     bus::install(app, bus)
 }

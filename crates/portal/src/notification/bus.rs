@@ -1,14 +1,19 @@
 //! The interface on the bus.
 //!
-//! `AddNotification(s app_id, s id, a{sv} notification)` and
-//! `RemoveNotification(s app_id, s id)` are logged and answered at once.
+//! `AddNotification(s app_id, s id, a{sv} notification)` posts the card
+//! under `(app_id, id)`, and `RemoveNotification(s app_id, s id)`
+//! withdraws it; both are answered at once. A notification from an empty
+//! `app_id`, or from an app that is not installed, is refused with
+//! `InvalidArgs`: no card is shown.
 //! `ActionInvoked` is declared, not yet emitted. `SupportedOptions` is
 //! empty: no `category`, button `purpose` or `sound` is understood yet.
 
 use std::collections::HashMap;
 
 use mecha_wayland::prelude::*;
+use notifications::post::{PostNotification, WithdrawNotification};
 
+use super::{parse, sender};
 use crate::PORTAL_PATH;
 
 const IFACE: &str = "org.freedesktop.impl.portal.Notification";
@@ -82,6 +87,18 @@ fn add(app: &mut App, call: &IncomingCall) {
     let mut keys: Vec<&str> = notification.keys().map(String::as_str).collect();
     keys.sort_unstable();
     tracing::info!("portal: AddNotification app_id={app_id:?} id={id:?} keys={keys:?}");
+    let Some(sender) = sender::find(app, &app_id) else {
+        tracing::warn!("portal: AddNotification: no installed app {app_id:?}, refused");
+        app.resource_mut::<DBus>()
+            .reply_error(call, INVALID_ARGS, "Unknown app");
+        return;
+    };
+    let card = parse::notification(&sender, &notification);
+    app.signal(PostNotification {
+        app_id,
+        id,
+        notification: card,
+    });
     app.resource_mut::<DBus>().reply(call, &());
 }
 
@@ -93,6 +110,7 @@ fn remove(app: &mut App, call: &IncomingCall) {
         return;
     };
     tracing::info!("portal: RemoveNotification app_id={app_id:?} id={id:?}");
+    app.signal(WithdrawNotification { app_id, id });
     app.resource_mut::<DBus>().reply(call, &());
 }
 
