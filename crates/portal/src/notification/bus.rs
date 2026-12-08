@@ -5,13 +5,21 @@
 //! withdraws it; both are answered at once. A notification from an empty
 //! `app_id`, or from an app that is not installed, is refused with
 //! `InvalidArgs`: no card is shown.
-//! `ActionInvoked` is declared, not yet emitted. `SupportedOptions` is
-//! empty: no `category`, button `purpose` or `sound` is understood yet.
+//!
+//! A button pressed on a card goes to its app, as xdg-desktop-portal-gtk
+//! sends it: an `app.` action is activated on the app itself, through
+//! `org.freedesktop.Application.ActivateAction` on its bus name (which
+//! starts an app that can be started on D-Bus), since a GLib app does not
+//! listen for `ActionInvoked`. Any other action is emitted as
+//! `ActionInvoked(s app_id, s id, s action, av parameter)`, and the app is
+//! asked to `Activate`. The parameter holds the button's target if it has
+//! one. `SupportedOptions` is empty: no `category`, button `purpose` or
+//! `sound` is understood yet.
 
 use std::collections::HashMap;
 
 use mecha_wayland::prelude::*;
-use notifications::post::{PostNotification, WithdrawNotification};
+use notifications::post::{PortalActionInvoked, PostNotification, WithdrawNotification};
 
 use super::{parse, sender};
 use crate::PORTAL_PATH;
@@ -23,9 +31,13 @@ const VERSION: u32 = 2;
 
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
+/// What an app exports on its bus name to be activated.
+const APPLICATION: &str = "org.freedesktop.Application";
+
 type Notification = HashMap<String, Value>;
 
 struct Backend {
+    bus: BusId,
     export: Option<ExportId>,
 }
 impl Resource for Backend {}
@@ -61,8 +73,9 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
         }
     };
     let exported = export.is_some();
-    app.insert_resource(Backend { export });
+    app.insert_resource(Backend { bus, export });
     app.system(on_call);
+    app.system(on_action_invoked);
     exported
 }
 
@@ -93,7 +106,7 @@ fn add(app: &mut App, call: &IncomingCall) {
             .reply_error(call, INVALID_ARGS, "Unknown app");
         return;
     };
-    let card = {
+    let (card, actions) = {
         let installed = app.resource::<sender::Installed>();
         parse::notification(&sender, &notification, &installed.icon_dirs)
     };
@@ -101,6 +114,7 @@ fn add(app: &mut App, call: &IncomingCall) {
         app_id,
         id,
         notification: card,
+        actions,
     });
     app.resource_mut::<DBus>().reply(call, &());
 }
@@ -115,6 +129,66 @@ fn remove(app: &mut App, call: &IncomingCall) {
     tracing::info!("portal: RemoveNotification app_id={app_id:?} id={id:?}");
     app.signal(WithdrawNotification { app_id, id });
     app.resource_mut::<DBus>().reply(call, &());
+}
+
+/// A button pressed on a portal card: pass it to the app.
+fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
+    let (bus, exported) = {
+        let backend = app.resource::<Backend>();
+        (backend.bus, backend.export.is_some())
+    };
+    if !exported {
+        return;
+    }
+    tracing::info!(
+        "portal: ActionInvoked app_id={:?} id={:?} action={:?}",
+        e.app_id,
+        e.id,
+        e.action
+    );
+    let parameter: Vec<Value> = e.target.iter().cloned().collect();
+    let platform_data = HashMap::<String, Value>::new();
+    let application = application(&e.app_id);
+    if application.is_none() {
+        tracing::warn!(
+            "portal: {:?} is no bus name, its app is not activated",
+            e.app_id
+        );
+    }
+    let mut dbus = app.resource_mut::<DBus>();
+    if let (Some(name), Some((dest, path))) = (e.action.strip_prefix("app."), &application) {
+        if let Some(b) = dbus.bus(bus) {
+            b.object(dest.clone(), path.clone()).call_no_reply(
+                APPLICATION,
+                "ActivateAction",
+                &(name, parameter, platform_data),
+            );
+        }
+        return;
+    }
+    if let (Some((dest, path)), Some(b)) = (&application, dbus.bus(bus)) {
+        b.object(dest.clone(), path.clone()).call_no_reply(
+            APPLICATION,
+            "Activate",
+            &(platform_data,),
+        );
+    }
+    if let Some(mut b) = dbus.bus(bus) {
+        b.emit_signal(
+            PORTAL_PATH,
+            IFACE,
+            "ActionInvoked",
+            &(&e.app_id, &e.id, &e.action, parameter),
+        );
+    }
+}
+
+/// The bus name and object path `org.freedesktop.Application` is found at
+/// for `app_id`: the ID itself, and `/` + the ID with `.` as `/` and `-`
+/// as `_`. `None` if either is not valid on the bus.
+fn application(app_id: &str) -> Option<(BusName, ObjectPath)> {
+    let path = format!("/{}", app_id.replace('.', "/").replace('-', "_"));
+    Some((BusName::new(app_id).ok()?, ObjectPath::new(&path).ok()?))
 }
 
 #[cfg(test)]

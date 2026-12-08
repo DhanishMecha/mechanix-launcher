@@ -3,22 +3,25 @@
 //!
 //! Posting under a key already shown updates that card in place;
 //! withdrawing removes it. Neither, nor closing such a card, is announced
-//! on `org.freedesktop.Notifications`.
+//! on `org.freedesktop.Notifications`. Pressing one of its buttons raises
+//! [`PortalActionInvoked`] instead.
 
 use std::time::SystemTime;
 
 use mecha_wayland::prelude::*;
 
 use crate::dbus_spec::NOTIFICATIONS_CLOSED;
-use crate::notification_store::{NotificationStore, Source};
+use crate::notification_store::{NotificationStore, PortalAction, Source};
 use crate::notify::Notification;
 use crate::notify_signal::NotificationSignal;
 
-/// Show `notification` as `app_id`'s `id`.
+/// Show `notification` as `app_id`'s `id`. Its action keys are indexes
+/// into `actions`.
 pub struct PostNotification {
     pub app_id: String,
     pub id: String,
     pub notification: Notification,
+    pub actions: Vec<PortalAction>,
 }
 
 impl Signal for PostNotification {}
@@ -31,22 +34,55 @@ pub struct WithdrawNotification {
 
 impl Signal for WithdrawNotification {}
 
+/// A button of `app_id`'s `id` was pressed: `action`, with `target`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortalActionInvoked {
+    pub app_id: String,
+    pub id: String,
+    pub action: String,
+    pub target: Option<Value>,
+}
+
+impl Signal for PortalActionInvoked {}
+
+/// What pressing `key` on a card from `source` asks of its app; `None`
+/// for a card not from the portal, or a key it has no action for.
+pub(crate) fn invoked(source: &Source, key: &str) -> Option<PortalActionInvoked> {
+    let Source::Portal {
+        app_id,
+        id,
+        actions,
+    } = source
+    else {
+        return None;
+    };
+    let pressed = actions.get(key.parse::<usize>().ok()?)?;
+    Some(PortalActionInvoked {
+        app_id: app_id.clone(),
+        id: id.clone(),
+        action: pressed.action.clone(),
+        target: pressed.target.clone(),
+    })
+}
+
 pub fn on_post(app: &mut App, post: &PostNotification) {
     let shown = app
         .resource::<NotificationStore>()
         .find_portal(&post.app_id, &post.id);
+    let source = Source::Portal {
+        app_id: post.app_id.clone(),
+        id: post.id.clone(),
+        actions: post.actions.clone(),
+    };
     if let Some(id) = shown {
         if let Some(entry) = app.resource_mut::<NotificationStore>().get_mut(id) {
             entry.notification = post.notification.clone();
+            entry.source = source;
             entry.received_time = SystemTime::now();
         }
         app.signal(NotificationSignal::UpdateNotification(id));
         return;
     }
-    let source = Source::Portal {
-        app_id: post.app_id.clone(),
-        id: post.id.clone(),
-    };
     let id = app
         .resource_mut::<NotificationStore>()
         .add(post.notification.clone(), source);

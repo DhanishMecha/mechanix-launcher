@@ -4,7 +4,7 @@ use crate::dbus::{DbusSignal, emit_signal};
 use crate::dbus_spec::NOTIFIFICATION_DISMISSED;
 use crate::group::RemoveCard;
 use crate::millis::Millis;
-use crate::notification_store::{Entry, NotificationStore};
+use crate::notification_store::{Entry, NotificationStore, Source};
 use crate::notifications::NotificationsCenter;
 use crate::options_menu::ShowOptionsMenu;
 use NotificationSignal::SnoozeNotifiation;
@@ -145,7 +145,18 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             // (as app-drawer's launch.rs does) and emit
             // `ActivationToken(id, token)` before `ActionInvoked`, so the app
             // can take the focus.
-            emit_signal(app, &DbusSignal::ActionInvoked(*id, key.clone()));
+            let source = app
+                .resource::<NotificationStore>()
+                .get(*id)
+                .map(|e| e.source.clone());
+            match source {
+                Some(source @ Source::Portal { .. }) => {
+                    if let Some(invoked) = crate::post::invoked(&source, key) {
+                        app.signal(invoked);
+                    }
+                }
+                _ => emit_signal(app, &DbusSignal::ActionInvoked(*id, key.clone())),
+            }
             app.signal(NotificationSignal::RemoveNotification(
                 *id,
                 NOTIFIFICATION_DISMISSED,
@@ -175,7 +186,6 @@ fn scrolled(app: &App, node: NodeId) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notification_store::Source;
 
     #[test]
     fn only_freedesktop_entries_are_announced() {
@@ -189,6 +199,7 @@ mod tests {
         let portal = Source::Portal {
             app_id: "org.example.Chat".into(),
             id: "a".into(),
+            actions: Vec::new(),
         };
         let entries = vec![
             entry(1, Source::Freedesktop),

@@ -46,7 +46,8 @@ pub(super) fn file_image(file: IconFile) -> Image {
     }
 }
 
-fn unwrapped(mut value: &Value) -> &Value {
+/// `value` without the variants around it.
+pub(super) fn unwrapped(mut value: &Value) -> &Value {
     while let Value::Variant(inner) = value {
         value = inner;
     }

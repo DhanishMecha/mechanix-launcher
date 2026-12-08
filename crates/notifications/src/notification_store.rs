@@ -25,14 +25,27 @@ pub struct Entry {
 
 /// Where a notification came from, which decides who hears of its closing
 /// and of its actions.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     /// Sent to `org.freedesktop.Notifications`: its closing and actions are
     /// announced there.
     Freedesktop,
     /// Sent through the notification portal, under the app's own `id`.
     /// The portal has no closed signal: its closing is not announced.
-    Portal { app_id: String, id: String },
+    /// Its card's action keys are indexes into `actions`.
+    Portal {
+        app_id: String,
+        id: String,
+        actions: Vec<PortalAction>,
+    },
+}
+
+/// What a portal card's button asks of its app: an action, and the
+/// target to pass it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortalAction {
+    pub action: String,
+    pub target: Option<Value>,
 }
 
 impl Source {
@@ -74,7 +87,7 @@ impl NotificationStore {
         self.entries
             .values()
             .flatten()
-            .find(|e| matches!(&e.source, Source::Portal { app_id: a, id: i } if a == app_id && i == id))
+            .find(|e| matches!(&e.source, Source::Portal { app_id: a, id: i, .. } if a == app_id && i == id))
             .map(|e| e.id)
     }
 
@@ -117,6 +130,7 @@ mod tests {
         Source::Portal {
             app_id: "org.example.Chat".into(),
             id: id.into(),
+            actions: Vec::new(),
         }
     }
 

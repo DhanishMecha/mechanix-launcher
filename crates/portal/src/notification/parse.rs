@@ -1,28 +1,35 @@
 //! An app's notification, as the portal sends it (a vardict), as a card.
 //!
 //! Read: `title`, `body` (plain text), `markup-body` (shown instead of
-//! `body` when both are sent) and `priority`. Any other key, and a key
-//! of the wrong type, is left out. The sending app gives the card its
+//! `body` when both are sent), `priority`, `icon` and `buttons` (the
+//! first three with a label and an action). Any other key, and a key of
+//! the wrong type, is left out. The sending app gives the card its
 //! group's name, and its icon when `icon` names none that can be drawn.
 
 use std::collections::HashMap;
 
 use apps::IconDirs;
 use mecha_wayland::prelude::*;
+use notifications::actions::NotificationActions;
 use notifications::hints::{Hints, Urgency};
 use notifications::markup::Markup;
+use notifications::notification_store::PortalAction;
 use notifications::notify::Notification;
 
-use super::icon;
+use super::icon::{self, unwrapped};
 use super::sender::Sender;
 
-/// `vardict`, sent by `sender`, as a card's notification; a themed icon
-/// is looked up in `icon_dirs`.
+/// The most buttons a card shows.
+const MAX_BUTTONS: usize = 3;
+
+/// `vardict`, sent by `sender`, as a card's notification, and what each
+/// of its buttons asks of the app (its action key is the index). A
+/// themed icon is looked up in `icon_dirs`.
 pub(super) fn notification(
     sender: &Sender,
     vardict: &HashMap<String, Value>,
     icon_dirs: &IconDirs,
-) -> Notification {
+) -> (Notification, Vec<PortalAction>) {
     let text = |key: &str| vardict.get(key).and_then(|v| v.get::<String>().ok());
     let body = match (text("markup-body"), text("body")) {
         (Some(markup), _) => Markup::parse(&markup),
@@ -33,17 +40,58 @@ pub(super) fn notification(
         .get("icon")
         .and_then(|v| icon::icon(v, icon_dirs))
         .or_else(|| sender.icon.clone().map(icon::file_image));
-    Notification {
+    let (labels, actions): (Vec<String>, Vec<PortalAction>) = buttons(vardict).into_iter().unzip();
+    let keys = labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| (i.to_string(), label))
+        .collect();
+    let card = Notification {
         app_name: sender.name.clone(),
         summary: text("title").unwrap_or_default(),
         body,
         image,
+        actions: NotificationActions::from_pairs(keys),
         hints: Some(Hints {
             urgency: urgency(text("priority").as_deref()),
             ..Default::default()
         }),
         ..Default::default()
-    }
+    };
+    (card, actions)
+}
+
+/// The first [`MAX_BUTTONS`] buttons with a label and an action, as
+/// `(label, action)`.
+fn buttons(vardict: &HashMap<String, Value>) -> Vec<(String, PortalAction)> {
+    let Some(Value::Array { items, .. }) = vardict.get("buttons").map(unwrapped) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|button| {
+            let Value::Dict { entries, .. } = unwrapped(button) else {
+                return None;
+            };
+            let field = |name: &str| {
+                entries
+                    .iter()
+                    .find(|(k, _)| matches!(k, Value::Str(k) if k == name))
+                    .map(|(_, v)| unwrapped(v))
+            };
+            let (Some(Value::Str(label)), Some(Value::Str(action))) =
+                (field("label"), field("action"))
+            else {
+                return None;
+            };
+            let action = PortalAction {
+                action: action.clone(),
+                target: field("target").cloned(),
+            };
+            (!label.is_empty() && !action.action.is_empty()).then(|| (label.clone(), action))
+        })
+        .take(MAX_BUTTONS)
+        .collect()
 }
 
 /// The portal's four priorities on the three urgencies: `high` is
@@ -72,6 +120,10 @@ mod tests {
     }
 
     fn parse(entries: &[(&str, Value)]) -> Notification {
+        with_buttons(entries).0
+    }
+
+    fn with_buttons(entries: &[(&str, Value)]) -> (Notification, Vec<PortalAction>) {
         let vardict = entries
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
@@ -104,7 +156,7 @@ mod tests {
             name: "Chat".into(),
             icon: None,
         };
-        let n = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
+        let (n, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
         assert!(n.image.is_none());
     }
 
@@ -178,5 +230,91 @@ mod tests {
                 "{priority}"
             );
         }
+    }
+
+    fn button(fields: &[(&str, Value)]) -> Value {
+        Value::Dict {
+            key: Signature::new("s").unwrap(),
+            val: Signature::new("v").unwrap(),
+            entries: fields
+                .iter()
+                .map(|(k, v)| (s(k), Value::Variant(Box::new(v.clone()))))
+                .collect(),
+        }
+    }
+
+    fn buttons(items: Vec<Value>) -> Value {
+        Value::Array {
+            elem: Signature::new("a{sv}").unwrap(),
+            items,
+        }
+    }
+
+    fn labels(n: &Notification) -> Vec<(String, String)> {
+        n.actions
+            .iter()
+            .map(|(k, l)| (k.to_string(), l.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn buttons_become_actions_keyed_by_their_index() {
+        let (n, actions) = with_buttons(&[(
+            "buttons",
+            buttons(vec![
+                button(&[("label", s("Open")), ("action", s("app.open"))]),
+                button(&[
+                    ("label", s("Reply")),
+                    ("action", s("app.reply")),
+                    ("target", s("hi")),
+                    ("purpose", s("system.custom-alert")),
+                ]),
+            ]),
+        )]);
+        assert_eq!(
+            labels(&n),
+            [("0".into(), "Open".into()), ("1".into(), "Reply".into())]
+        );
+        assert_eq!(
+            actions,
+            [
+                PortalAction {
+                    action: "app.open".into(),
+                    target: None
+                },
+                PortalAction {
+                    action: "app.reply".into(),
+                    target: Some(s("hi"))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn buttons_without_a_label_or_action_are_left_out_and_three_are_kept() {
+        let ok = |n: &str| button(&[("label", s(n)), ("action", s(&format!("app.{n}")))]);
+        let (n, actions) = with_buttons(&[(
+            "buttons",
+            buttons(vec![
+                button(&[("action", s("app.nolabel"))]),
+                button(&[("label", s("No action"))]),
+                button(&[("label", s("")), ("action", s("app.empty"))]),
+                button(&[("label", Value::U32(1)), ("action", s("app.typed"))]),
+                ok("a"),
+                ok("b"),
+                ok("c"),
+                ok("d"),
+            ]),
+        )]);
+        let shown: Vec<String> = labels(&n).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(shown, ["a", "b", "c"]);
+        assert_eq!(actions.len(), 3);
+    }
+
+    #[test]
+    fn no_buttons_is_no_actions() {
+        let (n, actions) = with_buttons(&[("buttons", s("not a list"))]);
+        assert!(labels(&n).is_empty());
+        assert!(actions.is_empty());
     }
 }

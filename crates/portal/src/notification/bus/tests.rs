@@ -182,3 +182,95 @@ fn a_notification_from_no_installed_app_is_refused() {
     }
     assert_eq!(panel(&mut bus), []);
 }
+
+fn press(bus: &mut FakeBus, app_id: &str, action: &str, target: Option<Value>) -> Vec<Message> {
+    bus.app.signal(PortalActionInvoked {
+        app_id: app_id.into(),
+        id: "msg-1".into(),
+        action: action.into(),
+        target,
+    });
+    bus.turn();
+    bus.received()
+}
+
+fn named<'a>(sent: &'a [Message], member: &str) -> Option<&'a Message> {
+    sent.iter()
+        .find(|m| m.member().map(|m| m.as_str()) == Some(member))
+}
+
+fn sent_to(m: &Message) -> (Option<&str>, Option<&str>, Option<&str>) {
+    (
+        m.destination().map(|d| d.as_str()),
+        m.path().map(|p| p.as_str()),
+        m.interface().map(|i| i.as_str()),
+    )
+}
+
+#[test]
+fn a_pressed_app_action_is_activated_on_the_app() {
+    let mut bus = backend();
+    for target in [Some(Value::Str("hi".into())), None] {
+        let sent = press(&mut bus, "org.example.Chat", "app.reply", target.clone());
+        let call = named(&sent, "ActivateAction").expect("ActivateAction");
+        assert_eq!(
+            sent_to(call),
+            (
+                Some("org.example.Chat"),
+                Some("/org/example/Chat"),
+                Some(APPLICATION)
+            )
+        );
+        assert_eq!(
+            call.body::<(String, Vec<Value>, HashMap<String, Value>)>()
+                .unwrap(),
+            ("reply".into(), target.into_iter().collect(), HashMap::new())
+        );
+        assert!(named(&sent, "ActionInvoked").is_none());
+        assert!(named(&sent, "Activate").is_none());
+    }
+}
+
+#[test]
+fn a_dash_in_the_app_id_is_an_underscore_in_its_path() {
+    let mut bus = backend();
+    let sent = press(&mut bus, "org.example.my-chat", "app.open", None);
+    let call = named(&sent, "ActivateAction").expect("ActivateAction");
+    assert_eq!(sent_to(call).1, Some("/org/example/my_chat"));
+}
+
+#[test]
+fn any_other_action_is_emitted_and_the_app_activated() {
+    let mut bus = backend();
+    for target in [Some(Value::Str("hi".into())), None] {
+        let sent = press(&mut bus, "org.example.Chat", "win.reply", target.clone());
+        let signal = named(&sent, "ActionInvoked").expect("ActionInvoked");
+        assert_eq!(signal.path().map(|p| p.as_str()), Some(PORTAL_PATH));
+        assert_eq!(signal.interface().map(|i| i.as_str()), Some(IFACE));
+        assert_eq!(
+            signal
+                .body::<(String, String, String, Vec<Value>)>()
+                .unwrap(),
+            (
+                "org.example.Chat".into(),
+                "msg-1".into(),
+                "win.reply".into(),
+                target.into_iter().collect()
+            )
+        );
+        let call = named(&sent, "Activate").expect("Activate");
+        assert_eq!(
+            sent_to(call),
+            (
+                Some("org.example.Chat"),
+                Some("/org/example/Chat"),
+                Some(APPLICATION)
+            )
+        );
+        assert_eq!(
+            call.body::<(HashMap<String, Value>,)>().unwrap(),
+            (HashMap::new(),)
+        );
+        assert!(named(&sent, "ActivateAction").is_none());
+    }
+}

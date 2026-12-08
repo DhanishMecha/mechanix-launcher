@@ -39,6 +39,7 @@ fn post(app: &mut App, app_id: &str, id: &str) -> u32 {
     let source = Source::Portal {
         app_id: app_id.into(),
         id: id.into(),
+        actions: Vec::new(),
     };
     let id = app
         .resource_mut::<NotificationStore>()

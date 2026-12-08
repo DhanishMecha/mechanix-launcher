@@ -10,6 +10,11 @@ impl NotificationActions {
         Self(pairs)
     }
 
+    /// `(key, label)` pairs, as they are shown.
+    pub fn from_pairs(pairs: Vec<(String, String)>) -> Self {
+        Self(pairs)
+    }
+
     pub fn label(&self, key: &str) -> Option<&str> {
         let (_, label) = self.0.iter().find(|(k, _)| k == key)?;
         Some(label)
