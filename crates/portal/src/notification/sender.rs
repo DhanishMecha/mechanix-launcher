@@ -20,8 +20,10 @@ pub(super) struct Sender {
 }
 
 /// The app `app_id` names; `None` for an empty ID or an app that is not
-/// installed. Its desktop entry comes from the launcher's [`Registry`],
-/// or from the data dirs for an app installed since the registry last
+/// installed, as gnome-shell refuses them. Its desktop entry comes from
+/// the launcher's [`Registry`], or else is read from the data dirs: an
+/// app the drawer leaves out (`NoDisplay`, `Terminal`) still sends
+/// notifications, and so does one installed since the registry last
 /// looked.
 pub(super) fn find(app: &App, app_id: &str) -> Option<Sender> {
     if app_id.is_empty() {
@@ -40,7 +42,7 @@ pub(super) fn find(app: &App, app_id: &str) -> Option<Sender> {
         })
         .flatten();
     let installed = app.resource::<Installed>();
-    let entry = registered.or_else(|| apps::scan(&installed.data_dirs).into_iter().find(is))?;
+    let entry = registered.or_else(|| apps::lookup(&installed.data_dirs, &id))?;
     let icon = entry
         .icon
         .as_deref()
@@ -115,6 +117,25 @@ pub(super) mod tests {
         let sender = find(&app, CHAT).unwrap();
         assert_eq!(sender.name, "Chat (registry)");
         assert!(sender.icon.is_none());
+    }
+
+    #[test]
+    fn an_app_the_drawer_leaves_out_is_found() {
+        let app = app();
+        let dir = &app.resource::<Installed>().data_dirs[0];
+        for (id, extra) in [
+            ("org.example.Quiet", "NoDisplay"),
+            ("org.example.Term", "Terminal"),
+        ] {
+            let entry =
+                DESKTOP.replace("Name=Chat", &format!("Name={id}")) + &format!("{extra}=true\n");
+            fs::write(dir.join(format!("applications/{id}.desktop")), entry).unwrap();
+            assert_eq!(
+                find(&app, id).map(|s| s.name).as_deref(),
+                Some(id),
+                "{extra}"
+            );
+        }
     }
 
     #[test]
