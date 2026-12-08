@@ -2,7 +2,7 @@
 //! not blank while they need it, and watching the session's state.
 //!
 //! Idle inhibits hold the screen awake through `services::KeepAwake`;
-//! monitors are not made yet.
+//! monitors hear when the session locks and unlocks.
 
 mod bus;
 

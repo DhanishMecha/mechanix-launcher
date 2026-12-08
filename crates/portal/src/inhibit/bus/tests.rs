@@ -1,5 +1,5 @@
 use dbus::fake::{FakeBus, UNIQUE};
-use services::{KeepAwake, KeepAwakeModule};
+use services::{KeepAwake, KeepAwakeModule, SessionLockChanged};
 
 use super::*;
 
@@ -196,14 +196,136 @@ fn a_handle_in_use_is_refused() {
     assert_eq!(holds(&bus), video());
 }
 
+/// One `StateChanged`: its destination, session, `screensaver-active`
+/// and `session-state`.
+type State = (String, String, bool, u32);
+
+/// The `StateChanged` signals among `msgs`.
+fn states(msgs: Vec<Message>) -> Vec<State> {
+    msgs.into_iter()
+        .filter(|m| {
+            m.kind() == MessageKind::Signal
+                && m.member().is_some_and(|n| n.as_str() == "StateChanged")
+        })
+        .map(|m| {
+            let to = m
+                .destination()
+                .map(|d| d.as_str().to_owned())
+                .unwrap_or_default();
+            let (session, state) = m.body::<(ObjectPath, Options)>().expect("oa{sv}");
+            let active = match state.get("screensaver-active") {
+                Some(Value::Bool(b)) => *b,
+                other => panic!("screensaver-active: {other:?}"),
+            };
+            let session_state = match state.get("session-state") {
+                Some(Value::U32(u)) => *u,
+                other => panic!("session-state: {other:?}"),
+            };
+            (to, session.as_str().to_owned(), active, session_state)
+        })
+        .collect()
+}
+
+fn state(session: &str, active: bool) -> State {
+    (FRONTEND.into(), session.into(), active, SESSION_RUNNING)
+}
+
+/// Asks for a monitor at `session`: its answer, and the states sent with it.
+fn monitor(bus: &mut FakeBus, session: &str) -> (u32, Vec<State>) {
+    let serial =
+        bus.send(call("CreateMonitor").with_body(&(path(HANDLE), path(session), VIDEO, "")));
+    bus.turn();
+    let msgs = bus.received();
+    let answer = msgs
+        .iter()
+        .find(|m| m.reply_serial() == Some(serial))
+        .expect("an answer")
+        .body::<(u32,)>()
+        .expect("u")
+        .0;
+    (answer, states(msgs))
+}
+
+/// The session locks (`true`) or unlocks: the states sent.
+fn lock(bus: &mut FakeBus, locked: bool) -> Vec<State> {
+    bus.app.signal(SessionLockChanged(locked));
+    bus.turn();
+    states(bus.received())
+}
+
+/// The frontend closes the `Session` at `session`.
+fn close_session(bus: &mut FakeBus, session: &'static str) -> Message {
+    ask(
+        bus,
+        Message::method_call(session, "Close")
+            .with_interface(SESSION_IFACE)
+            .with_destination(UNIQUE)
+            .with_sender(FRONTEND),
+    )
+}
+
 #[test]
-fn a_monitor_is_not_made_yet() {
+fn a_monitor_gets_the_state_at_once() {
     let mut bus = backend();
-    let answer = ask(
-        &mut bus,
-        call("CreateMonitor").with_body(&(path(HANDLE), path(SESSION), VIDEO, "")),
+    let (answer, sent) = monitor(&mut bus, SESSION);
+    assert_eq!(answer, RESPONSE_SUCCESS);
+    assert_eq!(sent, [state(SESSION, false)]);
+}
+
+#[test]
+fn a_monitor_made_while_locked_says_so() {
+    let mut bus = backend();
+    lock(&mut bus, true);
+    let (_, sent) = monitor(&mut bus, SESSION);
+    assert_eq!(sent, [state(SESSION, true)]);
+}
+
+#[test]
+fn every_monitor_hears_locking_and_unlocking() {
+    let mut bus = backend();
+    const OTHER_SESSION: &str = "/org/freedesktop/portal/desktop/session/1_9/r";
+    monitor(&mut bus, SESSION);
+    monitor(&mut bus, OTHER_SESSION);
+
+    let mut sent = lock(&mut bus, true);
+    sent.sort();
+    assert_eq!(sent, [state(OTHER_SESSION, true), state(SESSION, true)]);
+    assert_eq!(lock(&mut bus, true), [], "no change, nothing sent");
+    assert_eq!(lock(&mut bus, false).len(), 2);
+}
+
+#[test]
+fn a_closed_monitor_hears_no_more() {
+    let mut bus = backend();
+    monitor(&mut bus, SESSION);
+
+    assert_eq!(error(&close_session(&mut bus, SESSION)), None);
+    assert_eq!(lock(&mut bus, true), []);
+    assert!(
+        error(&close_session(&mut bus, SESSION)).is_some(),
+        "it is gone"
     );
-    assert_eq!(answer.body::<(u32,)>().expect("u").0, RESPONSE_FAILED);
+}
+
+#[test]
+fn a_session_handle_in_use_is_refused() {
+    let mut bus = backend();
+    monitor(&mut bus, SESSION);
+    let (answer, sent) = monitor(&mut bus, SESSION);
+    assert_eq!(answer, RESPONSE_FAILED);
+    assert_eq!(sent, []);
+    assert_eq!(lock(&mut bus, true).len(), 1, "the first still hears");
+}
+
+#[test]
+fn the_frontend_leaving_closes_its_monitors() {
+    let mut bus = backend();
+    monitor(&mut bus, SESSION);
+
+    leave(&mut bus, FRONTEND);
+
+    assert_eq!(lock(&mut bus, true), []);
+    assert!(error(&close_session(&mut bus, SESSION)).is_some());
 }
 
 #[test]

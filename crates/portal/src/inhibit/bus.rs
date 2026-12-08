@@ -1,4 +1,5 @@
-//! The interface on the bus, and the `Request` object of each inhibit.
+//! The interface on the bus, the `Request` object of each inhibit, and
+//! the `Session` object of each monitor.
 //!
 //! - `Inhibit(o handle, s app_id, s window, u flags, a{sv} options)` with
 //!   exactly the idle flag exports an `org.freedesktop.impl.portal.Request`
@@ -7,22 +8,31 @@
 //!   on it ([`ReleaseAwake`]). Any other flag, alone or with idle, and an
 //!   empty `app_id`, fail the call: nothing is exported or held.
 //! - `CreateMonitor(o handle, o session_handle, s app_id, s window) → u`
-//!   answers `2` (failed): no monitor is made yet. `StateChanged` is
-//!   declared, not yet emitted.
+//!   exports an `org.freedesktop.impl.portal.Session` at `session_handle`,
+//!   answers `0`, and sends the frontend `StateChanged` for it: at once,
+//!   then on every lock and unlock ([`SessionLockChanged`]), until the
+//!   frontend calls `Close` on it. A session handle in use answers `2`.
+//!   `screensaver-active` is whether the session is locked;
+//!   `session-state` is always running: the session's ending isn't
+//!   announced yet.
 //! - `QueryEndResponse(o session_handle)` is answered and does nothing.
 //!
 //! The frontend leaving the bus (a crash, a restart) releases every
-//! inhibit it asked for: nobody is left to `Close` them.
+//! inhibit and closes every monitor it asked for: nobody is left to
+//! `Close` them.
 
 use std::collections::HashMap;
 
+use mecha_wayland::dbus::BusName;
 use mecha_wayland::prelude::*;
-use services::{HoldAwake, ReleaseAwake};
+use services::{HoldAwake, ReleaseAwake, SessionLockChanged};
 
 use crate::PORTAL_PATH;
 
 const IFACE: &str = "org.freedesktop.impl.portal.Inhibit";
 const REQUEST_IFACE: &str = "org.freedesktop.impl.portal.Request";
+const SESSION_IFACE: &str = "org.freedesktop.impl.portal.Session";
+const SESSION_VERSION: u32 = 1;
 
 const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 const FAILED: &str = "org.freedesktop.portal.Error.Failed";
@@ -30,8 +40,12 @@ const FAILED: &str = "org.freedesktop.portal.Error.Failed";
 /// The only flag held: the session going idle (the screen blanking).
 const IDLE: u32 = 8;
 
-/// `CreateMonitor`'s answer when no monitor was made.
+/// `CreateMonitor`'s answers.
+const RESPONSE_SUCCESS: u32 = 0;
 const RESPONSE_FAILED: u32 = 2;
+
+/// `session-state` while the session runs.
+const SESSION_RUNNING: u32 = 1;
 
 type Options = HashMap<String, Value>;
 
@@ -41,6 +55,9 @@ struct Backend {
     /// `NameOwnerChanged` for names that lost their owner.
     vanished: Option<MatchId>,
     held: Vec<Held>,
+    monitors: Vec<Monitor>,
+    /// The session is locked: `screensaver-active`.
+    locked: bool,
 }
 
 /// An inhibit being held.
@@ -53,6 +70,16 @@ struct Held {
     sender: String,
 }
 impl Resource for Backend {}
+
+/// A monitor open.
+struct Monitor {
+    /// Its `Session`.
+    session: ExportId,
+    /// Its session handle.
+    path: ObjectPath,
+    /// The unique name of the frontend that asked for it.
+    sender: Option<BusName>,
+}
 
 /// Export the interface on `bus`; false if that failed.
 pub(super) fn install(app: &mut App, bus: BusId) -> bool {
@@ -93,16 +120,21 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
         export,
         vanished,
         held: Vec::new(),
+        monitors: Vec::new(),
+        locked: false,
     });
-    app.system(on_call).system(on_vanished);
+    app.system(on_call)
+        .system(on_vanished)
+        .system(on_lock_changed);
     exported
 }
 
 fn on_call(app: &mut App, e: &MethodCallReceived) {
-    let (ours, request) = {
+    let (ours, request, monitor) = {
         let backend = app.resource::<Backend>();
         let request = backend.held.iter().position(|h| h.request == e.export);
-        (backend.export == Some(e.export), request)
+        let monitor = backend.monitors.iter().position(|m| m.session == e.export);
+        (backend.export == Some(e.export), request, monitor)
     };
     if ours {
         match e.call.member().as_str() {
@@ -115,6 +147,13 @@ fn on_call(app: &mut App, e: &MethodCallReceived) {
         && e.call.member().as_str() == "Close"
     {
         close(app, i);
+        app.resource_mut::<DBus>().reply(&e.call, &());
+    } else if let Some(i) = monitor
+        && e.call.member().as_str() == "Close"
+    {
+        let monitor = app.resource_mut::<Backend>().monitors.swap_remove(i);
+        tracing::info!("portal: monitor {} closed", monitor.path.as_str());
+        unexport(app, monitor.session);
         app.resource_mut::<DBus>().reply(&e.call, &());
     }
 }
@@ -222,14 +261,35 @@ fn on_vanished(app: &mut App, e: &SignalReceived) {
     for held in gone {
         release(app, held);
     }
+    let closed: Vec<Monitor> = {
+        let mut backend = app.resource_mut::<Backend>();
+        let (closed, kept) = std::mem::take(&mut backend.monitors)
+            .into_iter()
+            .partition(|m| m.sender.as_ref().is_some_and(|s| s.as_str() == name));
+        backend.monitors = kept;
+        closed
+    };
+    if !closed.is_empty() {
+        tracing::warn!(
+            "portal: the frontend {name} left the bus: closing {} monitor(s)",
+            closed.len()
+        );
+    }
+    for monitor in closed {
+        unexport(app, monitor.session);
+    }
 }
 
 /// Take `held`'s `Request` off the bus and let go of its hold.
 fn release(app: &mut App, held: Held) {
-    if let Some(mut b) = app.resource_mut::<DBus>().bus(held.request.bus) {
-        b.unexport(held.request);
-    }
+    unexport(app, held.request);
     app.signal(ReleaseAwake { key: held.handle });
+}
+
+fn unexport(app: &mut App, export: ExportId) {
+    if let Some(mut b) = app.resource_mut::<DBus>().bus(export.bus) {
+        b.unexport(export);
+    }
 }
 
 fn create_monitor(app: &mut App, call: &IncomingCall) {
@@ -243,7 +303,75 @@ fn create_monitor(app: &mut App, call: &IncomingCall) {
         "portal: CreateMonitor session={} app_id={app_id:?}",
         session.as_str()
     );
-    app.resource_mut::<DBus>().reply(call, &(RESPONSE_FAILED,));
+    let in_use = app
+        .resource::<Backend>()
+        .monitors
+        .iter()
+        .any(|m| m.path == session);
+    let export = if in_use {
+        tracing::warn!("portal: CreateMonitor: session handle already in use");
+        None
+    } else {
+        let bus = app.resource::<Backend>().bus;
+        let mut dbus = app.resource_mut::<DBus>();
+        dbus.bus(bus).and_then(|mut b| {
+            let spec = InterfaceSpec::new(SESSION_IFACE)
+                .method("Close", "", "")
+                .signal("Closed", "")
+                .property("version", "u", Access::Read, Value::U32(SESSION_VERSION));
+            b.export(session.clone(), spec)
+                .inspect_err(|e| tracing::warn!("portal: exporting the session: {e:?}"))
+                .ok()
+        })
+    };
+    let Some(export) = export else {
+        app.resource_mut::<DBus>().reply(call, &(RESPONSE_FAILED,));
+        return;
+    };
+    let monitor = Monitor {
+        session: export,
+        path: session,
+        sender: call.sender().cloned(),
+    };
+    app.resource_mut::<DBus>().reply(call, &(RESPONSE_SUCCESS,));
+    state_changed(app, &monitor);
+    app.resource_mut::<Backend>().monitors.push(monitor);
+}
+
+/// Locked or unlocked: tell every monitor.
+fn on_lock_changed(app: &mut App, e: &SessionLockChanged) {
+    if std::mem::replace(&mut app.resource_mut::<Backend>().locked, e.0) == e.0 {
+        return;
+    }
+    let monitors = std::mem::take(&mut app.resource_mut::<Backend>().monitors);
+    for monitor in &monitors {
+        state_changed(app, monitor);
+    }
+    app.resource_mut::<Backend>().monitors = monitors;
+}
+
+/// Send `monitor`'s frontend the session's state.
+fn state_changed(app: &mut App, monitor: &Monitor) {
+    let (bus, locked) = {
+        let backend = app.resource::<Backend>();
+        (backend.bus, backend.locked)
+    };
+    let state = Options::from([
+        ("screensaver-active".to_owned(), Value::Bool(locked)),
+        ("session-state".to_owned(), Value::U32(SESSION_RUNNING)),
+    ]);
+    let Some(sender) = monitor.sender.clone() else {
+        return;
+    };
+    if let Some(mut b) = app.resource_mut::<DBus>().bus(bus) {
+        b.emit_signal_to(
+            sender,
+            PORTAL_PATH,
+            IFACE,
+            "StateChanged",
+            &(monitor.path.clone(), state),
+        );
+    }
 }
 
 fn query_end_response(app: &mut App, call: &IncomingCall) {
