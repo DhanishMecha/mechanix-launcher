@@ -173,6 +173,10 @@ impl Widget for Card {
                     set_offset(ctx, 0.0);
                     return;
                 }
+                // TODO: invoke the `default` action, if the notification has
+                // one, when its group is open or it is alone in it (as the
+                // freedesktop spec and gnome-shell do); the group opens
+                // otherwise. `default` should then not be shown as a button.
                 let me = ctx.handle();
                 if let Some(cards) = ctx.tree().parent(me) {
                     ctx.emit(OpenGroup, cards);

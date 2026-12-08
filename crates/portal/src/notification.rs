@@ -3,7 +3,7 @@
 //!
 //! The frontend passes each app's `AddNotification` and
 //! `RemoveNotification` on, with the app's ID. For now they are only
-//! logged; `notification-plan.md` has the steps that make them cards.
+//! logged: no card is shown yet.
 //!
 //! - `bus`: the interface.
 

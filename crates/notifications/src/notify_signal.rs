@@ -4,7 +4,7 @@ use crate::dbus::{DbusSignal, emit_signal};
 use crate::dbus_spec::NOTIFIFICATION_DISMISSED;
 use crate::group::RemoveCard;
 use crate::millis::Millis;
-use crate::notification_store::NotificationStore;
+use crate::notification_store::{Entry, NotificationStore};
 use crate::notifications::NotificationsCenter;
 use crate::options_menu::ShowOptionsMenu;
 use NotificationSignal::SnoozeNotifiation;
@@ -47,14 +47,16 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             app.emit(UpdateCard(entry), card);
         }
         NotificationSignal::RemoveNotification(id, reason) => {
-            app.resource_mut::<NotificationStore>().remove(*id);
+            let removed = app.resource_mut::<NotificationStore>().remove(*id);
             let Some((card, _)) = app
                 .widgets::<Card>()
                 .find(|(_, card)| card.notification_id == *id)
             else {
                 return;
             };
-            emit_signal(app, &DbusSignal::NotificationClosed(*id, *reason));
+            if removed.is_none_or(|e| e.source.announces_close()) {
+                emit_signal(app, &DbusSignal::NotificationClosed(*id, *reason));
+            }
 
             if let Some(group) = app.parent(card).and_then(|cards| app.parent(cards)) {
                 app.emit(RemoveCard(card), group);
@@ -63,7 +65,7 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             }
         }
         NotificationSignal::CloseAllNotifications => {
-            let removed_ids: Vec<u32> = app.resource_mut::<NotificationStore>().drain_ids();
+            let removed_ids = announced(app.resource_mut::<NotificationStore>().drain());
 
             let Some((list, _)) = app.widgets::<CardList>().next() else {
                 return;
@@ -116,7 +118,8 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             );
         }
         NotificationSignal::CloseGroupNotifications(app_name) => {
-            let removed_ids = app.resource_mut::<NotificationStore>().remove_app(app_name);
+            let removed_ids =
+                announced(app.resource_mut::<NotificationStore>().remove_app(app_name));
 
             let Some((list, _)) = app.widgets::<CardList>().next() else {
                 return;
@@ -138,6 +141,10 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             ));
         }
         NotificationSignal::InvokeAction(id, key) => {
+            // TODO: ask the compositor for an activation token for the app
+            // (as app-drawer's launch.rs does) and emit
+            // `ActivationToken(id, token)` before `ActionInvoked`, so the app
+            // can take the focus.
             emit_signal(app, &DbusSignal::ActionInvoked(*id, key.clone()));
             app.signal(NotificationSignal::RemoveNotification(
                 *id,
@@ -149,6 +156,15 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
 
 impl Signal for NotificationSignal {}
 
+/// The IDs of the removed `entries` whose closing is announced.
+fn announced(entries: Vec<Entry>) -> Vec<u32> {
+    entries
+        .into_iter()
+        .filter(|e| e.source.announces_close())
+        .map(|e| e.id)
+        .collect()
+}
+
 fn scrolled(app: &App, node: NodeId) -> Point {
     std::iter::once(node)
         .chain(app.ancestors(node))
@@ -159,6 +175,28 @@ fn scrolled(app: &App, node: NodeId) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notification_store::Source;
+
+    #[test]
+    fn only_freedesktop_entries_are_announced() {
+        let entry = |id, source| Entry {
+            id,
+            received_time: std::time::SystemTime::UNIX_EPOCH,
+            sender: None,
+            notification: Default::default(),
+            source,
+        };
+        let portal = Source::Portal {
+            app_id: "org.example.Chat".into(),
+            id: "a".into(),
+        };
+        let entries = vec![
+            entry(1, Source::Freedesktop),
+            entry(2, portal),
+            entry(3, Source::Freedesktop),
+        ];
+        assert_eq!(announced(entries), [1, 3]);
+    }
 
     #[test]
     fn scrolled_adds_up_every_scrolling_ancestor() {

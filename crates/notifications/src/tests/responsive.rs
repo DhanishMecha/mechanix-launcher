@@ -17,7 +17,7 @@ use crate::reply_field::ReplyField;
 const HEIGHT: f32 = 620.0;
 const LONG: &str = "with a summary long enough to overflow the card on any screen width";
 
-fn app() -> App {
+pub(super) fn app() -> App {
     let mut app = App::new();
     app.add_module(LayoutModule)
         .add_module(PaintModule)
