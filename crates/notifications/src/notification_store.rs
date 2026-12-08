@@ -69,6 +69,15 @@ impl NotificationStore {
         self.entries.values_mut().flatten().find(|e| e.id == id)
     }
 
+    /// The ID of the portal notification `app_id` sent as `id`.
+    pub fn find_portal(&self, app_id: &str, id: &str) -> Option<u32> {
+        self.entries
+            .values()
+            .flatten()
+            .find(|e| matches!(&e.source, Source::Portal { app_id: a, id: i } if a == app_id && i == id))
+            .map(|e| e.id)
+    }
+
     pub fn remove(&mut self, id: u32) -> Option<Entry> {
         let app = self
             .entries

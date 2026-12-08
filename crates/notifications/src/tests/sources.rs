@@ -17,7 +17,7 @@ use crate::notify::Notification;
 use crate::notify_signal::NotificationSignal;
 
 /// A panel in a window.
-fn panel() -> App {
+pub(super) fn panel() -> App {
     let mut app = app();
     let window = app
         .spawn(
