@@ -3,30 +3,36 @@
 //! Read: `title`, `body` (plain text), `markup-body` (shown instead of
 //! `body` when both are sent) and `priority`. Any other key, and a key
 //! of the wrong type, is left out. The sending app gives the card its
-//! group's name and its icon.
+//! group's name, and its icon when `icon` names none that can be drawn.
 
 use std::collections::HashMap;
 
-use apps::IconFile;
+use apps::IconDirs;
 use mecha_wayland::prelude::*;
 use notifications::hints::{Hints, Urgency};
-use notifications::image::Image;
 use notifications::markup::Markup;
 use notifications::notify::Notification;
 
+use super::icon;
 use super::sender::Sender;
 
-/// `vardict`, sent by `sender`, as a card's notification.
-pub(super) fn notification(sender: &Sender, vardict: &HashMap<String, Value>) -> Notification {
+/// `vardict`, sent by `sender`, as a card's notification; a themed icon
+/// is looked up in `icon_dirs`.
+pub(super) fn notification(
+    sender: &Sender,
+    vardict: &HashMap<String, Value>,
+    icon_dirs: &IconDirs,
+) -> Notification {
     let text = |key: &str| vardict.get(key).and_then(|v| v.get::<String>().ok());
     let body = match (text("markup-body"), text("body")) {
         (Some(markup), _) => Markup::parse(&markup),
         (None, Some(body)) => Markup::plain(&body),
         (None, None) => Markup::default(),
     };
-    let image = sender.icon.as_ref().map(|icon| match icon {
-        IconFile::Svg(path) | IconFile::Png(path) => Image::Path(path.to_string_lossy().into()),
-    });
+    let image = vardict
+        .get("icon")
+        .and_then(|v| icon::icon(v, icon_dirs))
+        .or_else(|| sender.icon.clone().map(icon::file_image));
     Notification {
         app_name: sender.name.clone(),
         summary: text("title").unwrap_or_default(),
@@ -52,7 +58,11 @@ fn urgency(priority: Option<&str>) -> Urgency {
 
 #[cfg(test)]
 mod tests {
+    use apps::IconFile;
+    use notifications::image::Image;
+
     use super::*;
+    use crate::notification::sender::tests::installed;
 
     fn chat() -> Sender {
         Sender {
@@ -66,7 +76,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect();
-        notification(&chat(), &vardict)
+        notification(&chat(), &vardict, &installed().icon_dirs)
     }
 
     fn s(text: &str) -> Value {
@@ -94,7 +104,29 @@ mod tests {
             name: "Chat".into(),
             icon: None,
         };
-        assert!(notification(&iconless, &HashMap::new()).image.is_none());
+        let n = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
+        assert!(n.image.is_none());
+    }
+
+    fn themed(name: &str) -> Value {
+        Value::Struct(vec![
+            s("themed"),
+            Value::Variant(Box::new(Value::from_typed(&vec![name.to_string()]))),
+        ])
+    }
+
+    #[test]
+    fn the_notifications_own_icon_wins() {
+        let n = parse(&[("icon", themed("chat"))]);
+        assert!(
+            matches!(&n.image, Some(Image::Path(p)) if p.ends_with("hicolor/scalable/apps/chat.svg"))
+        );
+    }
+
+    #[test]
+    fn an_icon_that_cannot_be_drawn_falls_back_to_the_apps() {
+        let n = parse(&[("icon", themed("no-such-icon"))]);
+        assert!(matches!(&n.image, Some(Image::Path(p)) if p == "/icons/chat.svg"));
     }
 
     #[test]

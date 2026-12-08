@@ -6,10 +6,12 @@
 //! notifications panel's `PostNotification` and `WithdrawNotification`.
 //!
 //! - `bus`: the interface.
+//! - `icon`: a notification's own icon.
 //! - `parse`: the portal's notification as a card.
 //! - `sender`: the sending app's name and icon.
 
 mod bus;
+mod icon;
 mod parse;
 mod sender;
 

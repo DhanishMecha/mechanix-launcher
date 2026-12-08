@@ -93,7 +93,10 @@ fn add(app: &mut App, call: &IncomingCall) {
             .reply_error(call, INVALID_ARGS, "Unknown app");
         return;
     };
-    let card = parse::notification(&sender, &notification);
+    let card = {
+        let installed = app.resource::<sender::Installed>();
+        parse::notification(&sender, &notification, &installed.icon_dirs)
+    };
     app.signal(PostNotification {
         app_id,
         id,
