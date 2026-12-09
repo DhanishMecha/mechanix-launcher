@@ -19,14 +19,19 @@ use crate::notify_signal::NotificationSignal;
 /// A panel in a window.
 pub(super) fn panel() -> App {
     let mut app = app();
+    show_panel(&mut app);
+    app
+}
+
+/// The panel, in a new window of `app`.
+pub(crate) fn show_panel(app: &mut App) {
     let window = app
         .spawn(
             app.root(),
             window().layout(LayoutStyle::default().size(px(540.0), px(620.0))),
         )
         .id();
-    Notifications.build(&mut app, window);
-    app
+    Notifications.build(app, window);
 }
 
 /// Adds a portal notification from `app_id` and shows its card.

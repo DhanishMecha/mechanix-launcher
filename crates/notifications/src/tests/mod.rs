@@ -1,3 +1,3 @@
 mod post;
-mod responsive;
-mod sources;
+pub(crate) mod responsive;
+pub(crate) mod sources;

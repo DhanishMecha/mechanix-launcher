@@ -8,10 +8,10 @@
 //! `org.freedesktop.portal.Desktop`, may call: it has checked the app ID,
 //! so any other caller could post as any app, and gets `AccessDenied`.
 //!
-//! A button pressed on a card goes to its app, as xdg-desktop-portal-gtk
-//! sends it: an `app.` action is activated on the app itself, through
+//! A button pressed on a card goes to its app: an `app.` action is
+//! activated on the app itself, through
 //! `org.freedesktop.Application.ActivateAction` on its bus name (which
-//! starts an app that can be started on D-Bus), since a GLib app does not
+//! starts an app that can be started on D-Bus), as such an app may not
 //! listen for `ActionInvoked`. Any other action is emitted as
 //! `ActionInvoked(s app_id, s id, s action, av parameter)`, and the app is
 //! asked to `Activate`. The parameter holds the button's target if it has

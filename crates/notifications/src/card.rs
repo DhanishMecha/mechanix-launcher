@@ -178,8 +178,7 @@ impl Widget for Card {
                     return;
                 }
                 // The default action, when the card is alone in its group or
-                // the group is open (as gnome-shell does); a closed group of
-                // several opens instead.
+                // the group is open; a closed group of several opens instead.
                 let me = ctx.handle();
                 let Some(cards) = ctx.tree().parent(me) else {
                     return;

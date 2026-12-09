@@ -10,7 +10,7 @@
 //!
 //! The frontend finds this backend through `resources/mechanix.portal`,
 //! and picks it for the interfaces mechanix-session's
-//! `mechanix-portals.conf` names, when `XDG_CURRENT_DESKTOP=mechanix`;
+//! `mechanix-portals.conf` names, when `XDG_CURRENT_DESKTOP=mechanix`.
 
 mod appchooser;
 mod name;

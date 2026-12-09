@@ -7,7 +7,7 @@ const PORTAL: &str = ":1.9";
 const H1: &str = "/org/freedesktop/portal/desktop/request/1_9/t1";
 const H2: &str = "/org/freedesktop/portal/desktop/request/1_9/t2";
 
-/// What the bus side told the (future) sheet.
+/// What the bus side told the sheet.
 #[derive(Default)]
 struct Told {
     requested: Vec<Chooser>,

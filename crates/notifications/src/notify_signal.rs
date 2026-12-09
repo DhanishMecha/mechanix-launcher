@@ -47,6 +47,7 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             app.emit(UpdateCard(entry), card);
         }
         NotificationSignal::RemoveNotification(id, reason) => {
+            crate::invoke::flush(app, *id);
             let removed = app.resource_mut::<NotificationStore>().remove(*id);
             let Some((card, _)) = app
                 .widgets::<Card>()
@@ -65,7 +66,11 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             }
         }
         NotificationSignal::CloseAllNotifications => {
-            let removed_ids = announced(app.resource_mut::<NotificationStore>().drain());
+            let removed = app.resource_mut::<NotificationStore>().drain();
+            for e in &removed {
+                crate::invoke::flush(app, e.id);
+            }
+            let removed_ids = announced(removed);
 
             let Some((list, _)) = app.widgets::<CardList>().next() else {
                 return;
@@ -118,8 +123,11 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             );
         }
         NotificationSignal::CloseGroupNotifications(app_name) => {
-            let removed_ids =
-                announced(app.resource_mut::<NotificationStore>().remove_app(app_name));
+            let removed = app.resource_mut::<NotificationStore>().remove_app(app_name);
+            for e in &removed {
+                crate::invoke::flush(app, e.id);
+            }
+            let removed_ids = announced(removed);
 
             let Some((list, _)) = app.widgets::<CardList>().next() else {
                 return;

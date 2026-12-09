@@ -20,7 +20,7 @@ pub(super) struct Sender {
 }
 
 /// The app `app_id` names; `None` for an empty ID or an app that is not
-/// installed, as gnome-shell refuses them. Its desktop entry comes from
+/// installed. Its desktop entry comes from
 /// the launcher's [`Registry`], or else is read from the data dirs: an
 /// app the drawer leaves out (`NoDisplay`, `Terminal`) still sends
 /// notifications, and so does one installed since the registry last

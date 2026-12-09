@@ -9,9 +9,11 @@
 //! the token.
 //!
 //! The card is removed once its action is sent, not when it is tapped: its
-//! `NotificationClosed` must follow `ActionInvoked`, as GLib and libnotify
-//! forget a notification once it is closed and ignore its action after.
-//! Tapping it again meanwhile invokes nothing more.
+//! `NotificationClosed` must follow `ActionInvoked`, as an app may forget
+//! a notification once it is closed and ignore its action after.
+//! Tapping it again meanwhile invokes nothing more. A card removed
+//! meanwhile (swiped, cleared, expired or closed by its app) sends its
+//! action at once, without the token, before its `NotificationClosed`.
 
 use std::time::Duration;
 
@@ -157,9 +159,34 @@ fn on_timeout(app: &mut App, e: &IoEvent) {
     send(app, waiting.card, waiting.invoked, None);
 }
 
+/// `card` is being removed: send its action now if it waits for a token,
+/// without one, so it comes before the card's `NotificationClosed`.
+pub(crate) fn flush(app: &mut App, card: u32) {
+    if !app.has_resource::<Invoking>() {
+        return;
+    }
+    let waiting = {
+        let mut invoking = app.resource_mut::<Invoking>();
+        let Some(at) = invoking.waiting.iter().position(|w| w.card == card) else {
+            return;
+        };
+        invoking.waiting.swap_remove(at)
+    };
+    deliver(app, waiting.invoked, None);
+}
+
 /// Send `invoked` to its app, with `token` unless it is empty, then
 /// remove `card`.
 fn send(app: &mut App, card: u32, invoked: Invoked, token: Option<String>) {
+    deliver(app, invoked, token);
+    app.signal(NotificationSignal::RemoveNotification(
+        card,
+        NOTIFIFICATION_DISMISSED,
+    ));
+}
+
+/// Send `invoked` to its app, with `token` unless it is empty.
+fn deliver(app: &mut App, invoked: Invoked, token: Option<String>) {
     let token = token.filter(|t| !t.is_empty());
     match invoked {
         Invoked::Freedesktop { id, key, sender } => {
@@ -173,10 +200,6 @@ fn send(app: &mut App, card: u32, invoked: Invoked, token: Option<String>) {
             app.signal(invoked);
         }
     }
-    app.signal(NotificationSignal::RemoveNotification(
-        card,
-        NOTIFIFICATION_DISMISSED,
-    ));
 }
 
 #[cfg(test)]
@@ -248,6 +271,149 @@ mod tests {
         app.tick();
         assert_eq!(app.resource::<Raised>().0.len(), 1);
         assert!(app.resource::<Invoking>().waiting.is_empty());
+    }
+
+    /// Two token requests, as a fake compositor's toplevels make them: the
+    /// first is the waiting action's, the second another's. The same two
+    /// every call.
+    fn requests() -> [TokenRequest; 2] {
+        let mut f = wayland::fake::Fake::new(
+            &[
+                ("wl_seat", 9),
+                ("zwlr_foreign_toplevel_manager_v1", 3),
+                ("xdg_activation_v1", 1),
+            ],
+            |m| m.bind::<wayland::prelude::WlSeat>(),
+        );
+        f.app.add_module(ToplevelsModule);
+        f.turn();
+        let (toplevels, mut wl) = f.app.query::<(Res<Toplevels>, ResMut<Wayland>)>();
+        [(); 2].map(|_| {
+            toplevels
+                .request_activation_token(&mut wl, "org.example.Chat")
+                .expect("the fake offers tokens")
+        })
+    }
+
+    /// Card 7's portal action, waiting for the first of [`requests`], with
+    /// ring timeout 1 to send it without.
+    fn waiting() -> App {
+        let mut app = app();
+        install(&mut app);
+        app.insert_resource(Ring::new(8));
+        {
+            let mut invoking = app.resource_mut::<Invoking>();
+            invoking.timeouts.push(Token::from_raw(1));
+            invoking.waiting.push(Waiting {
+                card: 7,
+                request: requests()[0],
+                timeout: Token::from_raw(1),
+                invoked: portal(),
+            });
+        }
+        app
+    }
+
+    /// The token for the `n`th of [`requests`] came.
+    fn token_came(app: &mut App, n: usize, token: &str) {
+        app.signal(ActivationToken {
+            request: requests()[n],
+            token: token.into(),
+        });
+        app.tick();
+        app.tick();
+    }
+
+    fn timed_out(app: &mut App) {
+        const ETIME: i32 = -62;
+        app.signal(IoEvent {
+            token: Token::from_raw(1),
+            result: ETIME,
+        });
+        app.tick();
+        app.tick();
+    }
+
+    /// The tokens of the actions raised so far, and the cards removed.
+    fn sent(app: &mut App) -> (Vec<Option<String>>, Vec<u32>) {
+        let raised = std::mem::take(&mut app.resource_mut::<Raised>().0);
+        let removed = std::mem::take(&mut app.resource_mut::<Removed>().0);
+        let tokens = raised.into_iter().map(|e| e.activation_token).collect();
+        (tokens, removed)
+    }
+
+    #[test]
+    fn the_token_sends_the_waiting_action_with_it() {
+        let mut app = waiting();
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+        token_came(&mut app, 0, "tok-1");
+        assert_eq!(sent(&mut app), (vec![Some("tok-1".into())], vec![7]));
+        assert!(app.resource::<Invoking>().waiting.is_empty());
+    }
+
+    #[test]
+    fn a_late_token_sends_the_action_without_one() {
+        let mut app = waiting();
+        timed_out(&mut app);
+        assert_eq!(sent(&mut app), (vec![None], vec![7]));
+        let invoking = app.resource::<Invoking>();
+        assert!(invoking.waiting.is_empty() && invoking.timeouts.is_empty());
+    }
+
+    #[test]
+    fn a_token_after_the_timeout_sends_nothing_more() {
+        let mut app = waiting();
+        timed_out(&mut app);
+        sent(&mut app);
+        token_came(&mut app, 0, "tok-1");
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+    }
+
+    #[test]
+    fn the_timeout_after_the_token_sends_nothing_more() {
+        let mut app = waiting();
+        token_came(&mut app, 0, "tok-1");
+        sent(&mut app);
+        timed_out(&mut app);
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+        assert!(app.resource::<Invoking>().timeouts.is_empty());
+    }
+
+    #[test]
+    fn another_requests_token_is_not_this_actions() {
+        let mut app = waiting();
+        token_came(&mut app, 1, "tok-2");
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+        assert_eq!(app.resource::<Invoking>().waiting.len(), 1);
+    }
+
+    #[test]
+    fn tapping_again_while_waiting_invokes_nothing_more() {
+        let mut app = waiting();
+        invoke(&mut app, 7, "org.example.Chat", portal());
+        app.tick();
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+        assert_eq!(app.resource::<Invoking>().waiting.len(), 1);
+
+        token_came(&mut app, 0, "tok-1");
+        assert_eq!(sent(&mut app), (vec![Some("tok-1".into())], vec![7]));
+    }
+
+    #[test]
+    fn a_card_removed_while_waiting_sends_its_action_at_once() {
+        let mut app = waiting();
+        flush(&mut app, 8);
+        app.tick();
+        assert_eq!(sent(&mut app), (vec![], vec![]));
+
+        flush(&mut app, 7);
+        app.tick();
+        assert_eq!(sent(&mut app), (vec![None], vec![]));
+        assert!(app.resource::<Invoking>().waiting.is_empty());
+
+        token_came(&mut app, 0, "tok-1");
+        timed_out(&mut app);
+        assert_eq!(sent(&mut app), (vec![], vec![]));
     }
 
     #[test]
@@ -341,6 +507,66 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The members of the signals the panel sends when `removing` a shown
+    /// freedesktop card whose action waits for its token.
+    fn removing_a_waiting_card(removing: fn(u32) -> NotificationSignal) -> Vec<String> {
+        let mut bus = dbus::fake::FakeBus::new();
+        crate::tests::responsive::install(&mut bus.app);
+        crate::tests::sources::show_panel(&mut bus.app);
+        install(&mut bus.app);
+        let notification = crate::notify::Notification {
+            app_name: "Chat".into(),
+            summary: "msg".into(),
+            ..Default::default()
+        };
+        crate::notify::append_notifications(
+            &mut bus.app,
+            &crate::notify::Notify {
+                replaces_id: None,
+                notification,
+            },
+        );
+        bus.turn();
+        let card = bus
+            .app
+            .resource::<crate::notification_store::NotificationStore>()
+            .entries["Chat"][0]
+            .id;
+        bus.app.resource_mut::<Invoking>().waiting.push(Waiting {
+            card,
+            request: requests()[0],
+            timeout: Token::from_raw(1),
+            invoked: Invoked::Freedesktop {
+                id: card,
+                key: "default".into(),
+                sender: BusName::new(":1.42").unwrap(),
+            },
+        });
+        bus.received();
+
+        bus.app.signal(removing(card));
+        bus.turn();
+        bus.received()
+            .into_iter()
+            .map(|m| m.member().unwrap().as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_removed_waiting_card_sends_its_action_before_its_close() {
+        let removals: [fn(u32) -> NotificationSignal; 3] = [
+            |card| NotificationSignal::RemoveNotification(card, NOTIFIFICATION_DISMISSED),
+            |_| NotificationSignal::CloseAllNotifications,
+            |_| NotificationSignal::CloseGroupNotifications("Chat".into()),
+        ];
+        for removing in removals {
+            assert_eq!(
+                removing_a_waiting_card(removing),
+                ["ActionInvoked", "NotificationClosed"]
+            );
+        }
     }
 
     #[test]

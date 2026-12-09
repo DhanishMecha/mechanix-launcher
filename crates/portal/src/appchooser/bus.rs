@@ -32,8 +32,8 @@
 //! Not done, and why: xdg-desktop-portal leaving the bus closes nothing. If
 //! it goes away (a crash or a restart) while the sheet
 //! shows, its calls stay, and the sheet with them, until the user taps ✕
-//! or an app; the answer then goes nowhere. GNOME's backend does the
-//! same. ✕ is always there to close it, so watching is not worth it.
+//! or an app; the answer then goes nowhere. ✕ is always there to close
+//! it, so watching is not worth it.
 
 use std::collections::{HashMap, VecDeque};
 

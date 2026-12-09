@@ -19,12 +19,18 @@ const LONG: &str = "with a summary long enough to overflow the card on any scree
 
 pub(super) fn app() -> App {
     let mut app = App::new();
+    app.add_module(RingModule::default());
+    install(&mut app);
+    app
+}
+
+/// What the panel needs, on an `app` that has a ring already.
+pub(crate) fn install(app: &mut App) {
     app.add_module(LayoutModule)
         .add_module(PaintModule)
         .add_module(WindowModule)
         .add_module(InteractivityModule)
         .add_module(MechanixTheme::dark())
-        .add_module(RingModule::default())
         .add_module(TimerModule);
     let mut atlas = Atlas::new();
     let font = atlas.add_font(assets::fonts::GEIST_MONO).unwrap();
@@ -34,8 +40,7 @@ pub(super) fn app() -> App {
         .init_resource::<NotificationStore>()
         .system(notify_signal)
         .system(on_store_changed);
-    crate::ongoing::install(&mut app);
-    app
+    crate::ongoing::install(app);
 }
 
 fn notify(app: &mut App, app_name: &str, summary: String) {

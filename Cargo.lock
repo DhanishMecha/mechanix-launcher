@@ -1091,6 +1091,8 @@ dependencies = [
  "mecha-wayland",
  "screen",
  "services",
+ "tracing",
+ "wayland",
 ]
 
 [[package]]
