@@ -13,7 +13,10 @@
 //! listen for `ActionInvoked`. Any other action is emitted as
 //! `ActionInvoked(s app_id, s id, s action, av parameter)`, and the app is
 //! asked to `Activate`. The parameter holds the button's target if it has
-//! one. `SupportedOptions` is empty: no `category`, button `purpose` or
+//! one. The compositor's activation token, when one came, lets the app's
+//! window take the focus: it is in the platform data of `ActivateAction`
+//! and `Activate` (as `activation-token` and `desktop-startup-id`), and
+//! the last item of `ActionInvoked`'s parameter is `{activation-token}`. `SupportedOptions` is empty: no `category`, button `purpose` or
 //! `sound` is understood yet.
 
 use std::collections::HashMap;
@@ -132,7 +135,7 @@ fn remove(app: &mut App, call: &IncomingCall) {
     app.resource_mut::<DBus>().reply(call, &());
 }
 
-/// A button pressed on a portal card: pass it to the app.
+/// A portal card's action, from a button or a tap: pass it to the app.
 fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
     let (bus, exported) = {
         let backend = app.resource::<Backend>();
@@ -148,7 +151,8 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
         e.action
     );
     let parameter: Vec<Value> = e.target.iter().cloned().collect();
-    let platform_data = HashMap::<String, Value>::new();
+    let token = e.activation_token.as_deref();
+    let platform_data = platform_data(token);
     let application = application(&e.app_id);
     if application.is_none() {
         tracing::warn!(
@@ -179,9 +183,36 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
             PORTAL_PATH,
             IFACE,
             "ActionInvoked",
-            &(&e.app_id, &e.id, &e.action, parameter),
+            &(
+                &e.app_id,
+                &e.id,
+                &e.action,
+                signal_parameter(parameter, token),
+            ),
         );
     }
+}
+
+/// The platform data `org.freedesktop.Application` is called with: the
+/// activation token, under both names apps read it by.
+fn platform_data(token: Option<&str>) -> HashMap<String, Value> {
+    token
+        .into_iter()
+        .flat_map(|token| {
+            ["activation-token", "desktop-startup-id"]
+                .map(|key| (key.to_owned(), Value::Str(token.to_owned())))
+        })
+        .collect()
+}
+
+/// `ActionInvoked`'s parameter: the target, if any, then the platform data
+/// with the activation token, if one came.
+fn signal_parameter(mut parameter: Vec<Value>, token: Option<&str>) -> Vec<Value> {
+    if let Some(token) = token {
+        let data = HashMap::from([("activation-token".to_owned(), Value::Str(token.to_owned()))]);
+        parameter.push(Value::from_typed(&data));
+    }
+    parameter
 }
 
 /// The bus name and object path `org.freedesktop.Application` is found at

@@ -184,11 +184,23 @@ fn a_notification_from_no_installed_app_is_refused() {
 }
 
 fn press(bus: &mut FakeBus, app_id: &str, action: &str, target: Option<Value>) -> Vec<Message> {
+    press_with(bus, app_id, action, target, None)
+}
+
+/// Presses with the compositor's activation token `token`.
+fn press_with(
+    bus: &mut FakeBus,
+    app_id: &str,
+    action: &str,
+    target: Option<Value>,
+    token: Option<&str>,
+) -> Vec<Message> {
     bus.app.signal(PortalActionInvoked {
         app_id: app_id.into(),
         id: "msg-1".into(),
         action: action.into(),
         target,
+        activation_token: token.map(str::to_owned),
     });
     bus.turn();
     bus.received()
@@ -273,4 +285,52 @@ fn any_other_action_is_emitted_and_the_app_activated() {
         );
         assert!(named(&sent, "ActivateAction").is_none());
     }
+}
+
+fn with_token(token: &str) -> HashMap<String, Value> {
+    HashMap::from([
+        ("activation-token".to_owned(), Value::Str(token.into())),
+        ("desktop-startup-id".to_owned(), Value::Str(token.into())),
+    ])
+}
+
+#[test]
+fn an_app_action_carries_the_activation_token() {
+    let mut bus = backend();
+    let sent = press_with(
+        &mut bus,
+        "org.example.Chat",
+        "app.open",
+        None,
+        Some("tok-1"),
+    );
+    let call = named(&sent, "ActivateAction").expect("ActivateAction");
+    let (_, _, platform_data) = call
+        .body::<(String, Vec<Value>, HashMap<String, Value>)>()
+        .unwrap();
+    assert_eq!(platform_data, with_token("tok-1"));
+}
+
+#[test]
+fn any_other_action_carries_the_activation_token() {
+    let mut bus = backend();
+    let target = Value::Str("hi".into());
+    let sent = press_with(
+        &mut bus,
+        "org.example.Chat",
+        "win.reply",
+        Some(target.clone()),
+        Some("tok-1"),
+    );
+    let call = named(&sent, "Activate").expect("Activate");
+    assert_eq!(
+        call.body::<(HashMap<String, Value>,)>().unwrap(),
+        (with_token("tok-1"),)
+    );
+    let signal = named(&sent, "ActionInvoked").expect("ActionInvoked");
+    let (_, _, _, parameter) = signal
+        .body::<(String, String, String, Vec<Value>)>()
+        .unwrap();
+    let data = HashMap::from([("activation-token".to_owned(), Value::Str("tok-1".into()))]);
+    assert_eq!(parameter, [target, Value::from_typed(&data)]);
 }

@@ -45,6 +45,7 @@ pub struct PortalActionInvoked {
     pub id: String,
     pub action: String,
     pub target: Option<Value>,
+    pub activation_token: Option<String>,
 }
 
 impl Signal for PortalActionInvoked {}
@@ -71,6 +72,7 @@ pub(crate) fn invoked(source: &Source, key: &str) -> Option<PortalActionInvoked>
         id: id.clone(),
         action: pressed.action.clone(),
         target: pressed.target.clone(),
+        activation_token: None,
     })
 }
 

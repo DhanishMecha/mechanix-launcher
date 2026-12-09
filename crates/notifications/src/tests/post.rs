@@ -220,6 +220,7 @@ fn pressing_a_button_asks_its_app_and_removes_the_card() {
             id: "msg-1".into(),
             action: "app.reply".into(),
             target: reply,
+            activation_token: None,
         }]
     );
     assert_eq!(cards(&mut app), []);
@@ -319,6 +320,7 @@ fn tapping_a_lone_card_invokes_its_default_action() {
             id: "msg-1".into(),
             action: "app.open".into(),
             target,
+            activation_token: None,
         }]
     );
     assert_eq!(cards(&mut app), []);

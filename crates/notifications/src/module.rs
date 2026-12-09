@@ -30,5 +30,6 @@ impl Module for NotificationsModule {
 
         app.init_resource::<NotificationStore>();
         crate::ongoing::install(app);
+        crate::invoke::install(app);
     }
 }

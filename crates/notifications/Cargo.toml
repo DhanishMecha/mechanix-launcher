@@ -8,3 +8,6 @@ mecha-wayland.workspace = true
 screen.workspace = true
 services.workspace = true
 assets.workspace = true
+
+[dev-dependencies]
+dbus = { git = "https://github.com/mecha-org/mecha-wayland", branch = "dev", features = ["fake"] }

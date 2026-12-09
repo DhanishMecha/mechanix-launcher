@@ -4,7 +4,7 @@ use crate::dbus::{DbusSignal, emit_signal};
 use crate::dbus_spec::NOTIFIFICATION_DISMISSED;
 use crate::group::RemoveCard;
 use crate::millis::Millis;
-use crate::notification_store::{Entry, NotificationStore, Source};
+use crate::notification_store::{Entry, NotificationStore};
 use crate::notifications::NotificationsCenter;
 use crate::options_menu::ShowOptionsMenu;
 use NotificationSignal::SnoozeNotifiation;
@@ -141,26 +141,17 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             ));
         }
         NotificationSignal::InvokeAction(id, key) => {
-            // TODO: ask the compositor for an activation token for the app
-            // (as app-drawer's launch.rs does) and emit
-            // `ActivationToken(id, token)` before `ActionInvoked`, so the app
-            // can take the focus.
-            let source = app
+            let invocation = app
                 .resource::<NotificationStore>()
                 .get(*id)
-                .map(|e| e.source.clone());
-            match source {
-                Some(source @ Source::Portal { .. }) => {
-                    if let Some(invoked) = crate::post::invoked(&source, key) {
-                        app.signal(invoked);
-                    }
-                }
-                _ => emit_signal(app, &DbusSignal::ActionInvoked(*id, key.clone())),
+                .and_then(|e| crate::invoke::invocation(e, key));
+            match invocation {
+                Some((app_id, invoked)) => crate::invoke::invoke(app, *id, &app_id, invoked),
+                None => app.signal(NotificationSignal::RemoveNotification(
+                    *id,
+                    NOTIFIFICATION_DISMISSED,
+                )),
             }
-            app.signal(NotificationSignal::RemoveNotification(
-                *id,
-                NOTIFIFICATION_DISMISSED,
-            ));
         }
     }
 }
@@ -186,6 +177,7 @@ fn scrolled(app: &App, node: NodeId) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notification_store::Source;
 
     #[test]
     fn only_freedesktop_entries_are_announced() {
