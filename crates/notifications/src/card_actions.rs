@@ -36,7 +36,7 @@ impl Widget for CardActions {
 
         let card = b.card;
         let mut buttons = Vec::new();
-        for (key, label) in b.actions.iter() {
+        for (key, label) in b.actions.buttons() {
             let button = s.spawn(
                 me,
                 ActionButtonBuilder {

@@ -1,3 +1,7 @@
+/// The key of the action a tap on the card invokes. It is not shown as a
+/// button.
+pub const DEFAULT: &str = "default";
+
 #[derive(Default, Debug, Clone)]
 pub struct NotificationActions(Vec<(String, String)>);
 
@@ -22,5 +26,15 @@ impl NotificationActions {
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0.iter().map(|(k, l)| (k.as_str(), l.as_str()))
+    }
+
+    /// Whether a tap on the card has an action to invoke.
+    pub fn has_default(&self) -> bool {
+        self.0.iter().any(|(k, _)| k == DEFAULT)
+    }
+
+    /// The actions shown as buttons: all but [`DEFAULT`].
+    pub fn buttons(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.iter().filter(|(k, _)| *k != DEFAULT)
     }
 }

@@ -1,6 +1,6 @@
 //! Posting and withdrawing under a key: a new card, an update in place,
-//! a removal, keys from different apps kept apart, and buttons that go
-//! back to their app.
+//! a removal, keys from different apps kept apart, and buttons and taps
+//! that go back to their app.
 //!
 //! The fixture has no D-Bus: a D-Bus signal would panic, so a card
 //! withdrawn without one proves nothing was announced.
@@ -8,8 +8,10 @@
 use mecha_wayland::prelude::*;
 
 use super::sources::panel;
-use crate::actions::NotificationActions;
+use crate::actions::{DEFAULT, NotificationActions};
 use crate::card::Card;
+use crate::card_actions::CardActions;
+use crate::group::CardGroup;
 use crate::markup::Markup;
 use crate::notification_store::{NotificationStore, PortalAction, Source};
 use crate::notify::Notification;
@@ -40,9 +42,25 @@ fn post(app: &mut App, app_id: &str, id: &str, body: &str) {
 
 /// Posts with a button labelled after each action.
 fn post_with(app: &mut App, app_id: &str, id: &str, body: &str, actions: Vec<PortalAction>) {
-    let buttons = (0..actions.len())
+    post_full(app, app_id, id, body, actions, None);
+}
+
+/// Posts with a button labelled after each action, and `default_action`
+/// for a tap.
+fn post_full(
+    app: &mut App,
+    app_id: &str,
+    id: &str,
+    body: &str,
+    actions: Vec<PortalAction>,
+    default_action: Option<PortalAction>,
+) {
+    let mut buttons: Vec<(String, String)> = (0..actions.len())
         .map(|i| (i.to_string(), format!("button {i}")))
         .collect();
+    if default_action.is_some() {
+        buttons.push((DEFAULT.into(), String::new()));
+    }
     app.signal(PostNotification {
         app_id: app_id.into(),
         id: id.into(),
@@ -54,6 +72,7 @@ fn post_with(app: &mut App, app_id: &str, id: &str, body: &str, actions: Vec<Por
             ..Default::default()
         },
         actions,
+        default_action,
     });
     settle(app);
 }
@@ -120,6 +139,7 @@ fn posting_shows_a_card_under_the_key() {
             app_id: "org.example.Chat".into(),
             id: "msg-1".into(),
             actions: Vec::new(),
+            default_action: None,
         }
     );
 }
@@ -253,4 +273,141 @@ fn a_freedesktop_card_is_not_asked_through_the_portal() {
     // Its press goes to `org.freedesktop.Notifications`, which this fixture
     // lacks; what decides the way is tested here.
     assert_eq!(crate::post::invoked(&Source::Freedesktop, "0"), None);
+}
+
+/// Taps the card showing notification `id`.
+fn tap(app: &mut App, id: u32) {
+    let card = app
+        .widgets::<Card>()
+        .find(|(_, c)| c.notification_id == id)
+        .map(|(node, _)| node)
+        .unwrap();
+    // The card's first child is its content, which takes the tap.
+    let content = app.children(card).unwrap()[0];
+    let clicked = Clicked {
+        contact: ContactId::Mouse,
+        position: Point::ZERO,
+    };
+    app.emit(clicked, content);
+    settle(app);
+}
+
+fn group_open(app: &mut App) -> bool {
+    app.widgets::<CardGroup>().next().unwrap().1.expanded
+}
+
+#[test]
+fn tapping_a_lone_card_invokes_its_default_action() {
+    let mut app = app();
+    let target = Some(Value::Str("thread-7".into()));
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "hello",
+        vec![action("app.reply", None)],
+        Some(action("app.open", target.clone())),
+    );
+    let id = shown(&app, "org.example.Chat", "msg-1").unwrap();
+
+    tap(&mut app, id);
+
+    assert_eq!(
+        invoked(&mut app),
+        [PortalActionInvoked {
+            app_id: "org.example.Chat".into(),
+            id: "msg-1".into(),
+            action: "app.open".into(),
+            target,
+        }]
+    );
+    assert_eq!(cards(&mut app), []);
+}
+
+#[test]
+fn tapping_a_closed_group_opens_it_and_then_invokes() {
+    let mut app = app();
+    let open = || Some(action("app.open", None));
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "a",
+        Vec::new(),
+        open(),
+    );
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-2",
+        "b",
+        Vec::new(),
+        open(),
+    );
+    let newest = shown(&app, "org.example.Chat", "msg-2").unwrap();
+
+    tap(&mut app, newest);
+
+    assert!(group_open(&mut app));
+    assert_eq!(invoked(&mut app), []);
+    assert_eq!(cards(&mut app).len(), 2);
+
+    tap(&mut app, newest);
+
+    let ids: Vec<String> = invoked(&mut app).into_iter().map(|i| i.id).collect();
+    assert_eq!(ids, ["msg-2"]);
+}
+
+#[test]
+fn tapping_a_card_without_a_default_action_asks_nothing() {
+    let mut app = app();
+    post_with(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "a",
+        vec![action("app.open", None)],
+    );
+    let id = shown(&app, "org.example.Chat", "msg-1").unwrap();
+
+    tap(&mut app, id);
+
+    assert_eq!(invoked(&mut app), []);
+    assert_eq!(cards(&mut app), [id]);
+}
+
+#[test]
+fn an_update_can_add_a_default_action() {
+    let mut app = app();
+    post(&mut app, "org.example.Chat", "msg-1", "a");
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "b",
+        Vec::new(),
+        Some(action("app.open", None)),
+    );
+    let id = shown(&app, "org.example.Chat", "msg-1").unwrap();
+
+    tap(&mut app, id);
+
+    let names: Vec<String> = invoked(&mut app).into_iter().map(|i| i.action).collect();
+    assert_eq!(names, ["app.open"]);
+}
+
+#[test]
+fn the_default_action_is_not_a_button() {
+    let mut app = app();
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "a",
+        vec![action("app.reply", None)],
+        Some(action("app.open", None)),
+    );
+
+    let (_, bar) = app.widgets::<CardActions>().next().unwrap();
+    assert_eq!(bar.len(), 1);
 }

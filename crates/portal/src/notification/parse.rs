@@ -1,16 +1,17 @@
 //! An app's notification, as the portal sends it (a vardict), as a card.
 //!
 //! Read: `title`, `body` (plain text), `markup-body` (shown instead of
-//! `body` when both are sent), `priority`, `icon` and `buttons` (the
-//! first three with a label and an action). Any other key, and a key of
-//! the wrong type, is left out. The sending app gives the card its
+//! `body` when both are sent), `priority`, `icon`, `buttons` (the first
+//! three with a label and an action) and `default-action` (invoked by a
+//! tap, with `default-action-target`). Any other key, and a key of the
+//! wrong type, is left out. The sending app gives the card its
 //! group's name, and its icon when `icon` names none that can be drawn.
 
 use std::collections::HashMap;
 
 use apps::IconDirs;
 use mecha_wayland::prelude::*;
-use notifications::actions::NotificationActions;
+use notifications::actions::{DEFAULT, NotificationActions};
 use notifications::hints::{Hints, Urgency};
 use notifications::markup::Markup;
 use notifications::notification_store::PortalAction;
@@ -22,14 +23,15 @@ use super::sender::Sender;
 /// The most buttons a card shows.
 const MAX_BUTTONS: usize = 3;
 
-/// `vardict`, sent by `sender`, as a card's notification, and what each
-/// of its buttons asks of the app (its action key is the index). A
-/// themed icon is looked up in `icon_dirs`.
+/// `vardict`, sent by `sender`, as a card's notification, what each of
+/// its buttons asks of the app (its action key is the index), and what a
+/// tap asks (its key is [`DEFAULT`]). A themed icon is looked up in
+/// `icon_dirs`.
 pub(super) fn notification(
     sender: &Sender,
     vardict: &HashMap<String, Value>,
     icon_dirs: &IconDirs,
-) -> (Notification, Vec<PortalAction>) {
+) -> (Notification, Vec<PortalAction>, Option<PortalAction>) {
     let text = |key: &str| vardict.get(key).and_then(|v| v.get::<String>().ok());
     let body = match (text("markup-body"), text("body")) {
         (Some(markup), _) => Markup::parse(&markup),
@@ -41,11 +43,20 @@ pub(super) fn notification(
         .and_then(|v| icon::icon(v, icon_dirs))
         .or_else(|| sender.icon.clone().map(icon::file_image));
     let (labels, actions): (Vec<String>, Vec<PortalAction>) = buttons(vardict).into_iter().unzip();
-    let keys = labels
+    let default_action = text("default-action")
+        .filter(|action| !action.is_empty())
+        .map(|action| PortalAction {
+            action,
+            target: vardict.get("default-action-target").map(unwrapped).cloned(),
+        });
+    let mut keys: Vec<(String, String)> = labels
         .into_iter()
         .enumerate()
         .map(|(i, label)| (i.to_string(), label))
         .collect();
+    if default_action.is_some() {
+        keys.push((DEFAULT.into(), String::new()));
+    }
     let card = Notification {
         app_name: sender.name.clone(),
         summary: text("title").unwrap_or_default(),
@@ -58,7 +69,7 @@ pub(super) fn notification(
         }),
         ..Default::default()
     };
-    (card, actions)
+    (card, actions, default_action)
 }
 
 /// The first [`MAX_BUTTONS`] buttons with a label and an action, as
@@ -124,6 +135,13 @@ mod tests {
     }
 
     fn with_buttons(entries: &[(&str, Value)]) -> (Notification, Vec<PortalAction>) {
+        let (n, actions, _) = parse_all(entries);
+        (n, actions)
+    }
+
+    fn parse_all(
+        entries: &[(&str, Value)],
+    ) -> (Notification, Vec<PortalAction>, Option<PortalAction>) {
         let vardict = entries
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
@@ -156,7 +174,7 @@ mod tests {
             name: "Chat".into(),
             icon: None,
         };
-        let (n, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
+        let (n, _, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
         assert!(n.image.is_none());
     }
 
@@ -316,5 +334,48 @@ mod tests {
         let (n, actions) = with_buttons(&[("buttons", s("not a list"))]);
         assert!(labels(&n).is_empty());
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn the_default_action_is_kept_for_a_tap() {
+        let (n, actions, default) = parse_all(&[
+            ("default-action", s("app.open")),
+            (
+                "default-action-target",
+                Value::Variant(Box::new(s("thread-7"))),
+            ),
+            (
+                "buttons",
+                buttons(vec![button(&[
+                    ("label", s("Reply")),
+                    ("action", s("app.reply")),
+                ])]),
+            ),
+        ]);
+        assert_eq!(
+            default,
+            Some(PortalAction {
+                action: "app.open".into(),
+                target: Some(s("thread-7")),
+            })
+        );
+        assert_eq!(actions.len(), 1);
+        assert!(n.actions.has_default());
+        let shown: Vec<&str> = n.actions.buttons().map(|(_, l)| l).collect();
+        assert_eq!(shown, ["Reply"]);
+    }
+
+    #[test]
+    fn no_default_action_is_no_tap() {
+        for entries in [
+            vec![],
+            vec![("default-action", s(""))],
+            vec![("default-action", Value::U32(1))],
+            vec![("default-action-target", s("orphan"))],
+        ] {
+            let (n, _, default) = parse_all(&entries);
+            assert_eq!(default, None);
+            assert!(!n.actions.has_default());
+        }
     }
 }

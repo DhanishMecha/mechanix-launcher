@@ -32,11 +32,13 @@ pub enum Source {
     Freedesktop,
     /// Sent through the notification portal, under the app's own `id`.
     /// The portal has no closed signal: its closing is not announced.
-    /// Its card's action keys are indexes into `actions`.
+    /// Its card's action keys are indexes into `actions`, and
+    /// [`DEFAULT`](crate::actions::DEFAULT) for `default_action`.
     Portal {
         app_id: String,
         id: String,
         actions: Vec<PortalAction>,
+        default_action: Option<PortalAction>,
     },
 }
 
@@ -131,6 +133,7 @@ mod tests {
             app_id: "org.example.Chat".into(),
             id: id.into(),
             actions: Vec::new(),
+            default_action: None,
         }
     }
 

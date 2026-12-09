@@ -200,6 +200,7 @@ mod tests {
             app_id: "org.example.Chat".into(),
             id: "a".into(),
             actions: Vec::new(),
+            default_action: None,
         };
         let entries = vec![
             entry(1, Source::Freedesktop),
