@@ -9,8 +9,8 @@
 //! - `notification`: `org.freedesktop.impl.portal.Notification`.
 //!
 //! The frontend finds this backend through `resources/mechanix.portal`,
-//! and picks it for the interfaces `resources/mechanix-portals.conf`
-//! names, when `XDG_CURRENT_DESKTOP=mechanix`;
+//! and picks it for the interfaces mechanix-session's
+//! `mechanix-portals.conf` names, when `XDG_CURRENT_DESKTOP=mechanix`;
 
 mod appchooser;
 mod name;
@@ -22,6 +22,10 @@ use mecha_wayland::prelude::*;
 pub const BUS_NAME: &str = "org.freedesktop.impl.portal.desktop.mechanix";
 /// Where every portal interface is served.
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+/// The name xdg-desktop-portal owns: the only caller each interface takes.
+pub(crate) const FRONTEND: &str = "org.freedesktop.portal.Desktop";
+/// The answer to any other caller.
+pub(crate) const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
 /// The portal backend. Installs after `RingModule`, `DBusModule` with
 /// the session bus, the window and presentation modules, the theme, the

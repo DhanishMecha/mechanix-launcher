@@ -153,7 +153,7 @@ fn on_timeout(app: &mut App, e: &IoEvent) {
         };
         invoking.waiting.swap_remove(at)
     };
-    eprintln!("no activation token came, invoking the action without one");
+    tracing::warn!("notifications: no activation token came, invoking the action without one");
     send(app, waiting.card, waiting.invoked, None);
 }
 

@@ -4,7 +4,9 @@
 //! under `(app_id, id)`, and `RemoveNotification(s app_id, s id)`
 //! withdraws it; both are answered at once. A notification from an empty
 //! `app_id`, or from an app that is not installed, is refused with
-//! `InvalidArgs`: no card is shown.
+//! `InvalidArgs`: no card is shown. Only xdg-desktop-portal, the owner of
+//! `org.freedesktop.portal.Desktop`, may call: it has checked the app ID,
+//! so any other caller could post as any app, and gets `AccessDenied`.
 //!
 //! A button pressed on a card goes to its app, as xdg-desktop-portal-gtk
 //! sends it: an `app.` action is activated on the app itself, through
@@ -16,8 +18,10 @@
 //! one. The compositor's activation token, when one came, lets the app's
 //! window take the focus: it is in the platform data of `ActivateAction`
 //! and `Activate` (as `activation-token` and `desktop-startup-id`), and
-//! the last item of `ActionInvoked`'s parameter is `{activation-token}`. `SupportedOptions` is empty: no `category`, button `purpose` or
-//! `sound` is understood yet.
+//! the last item of `ActionInvoked`'s parameter is `{activation-token}`.
+//!
+//! `SupportedOptions` is empty: no `category`, button `purpose` or `sound`
+//! is understood yet.
 
 use std::collections::HashMap;
 
@@ -25,7 +29,7 @@ use mecha_wayland::prelude::*;
 use notifications::post::{PortalActionInvoked, PostNotification, WithdrawNotification};
 
 use super::{parse, sender};
-use crate::PORTAL_PATH;
+use crate::{ACCESS_DENIED, FRONTEND, PORTAL_PATH};
 
 const IFACE: &str = "org.freedesktop.impl.portal.Notification";
 /// The interface version implemented: 2 has `markup-body`, icons by file
@@ -42,6 +46,10 @@ type Notification = HashMap<String, Value>;
 struct Backend {
     bus: BusId,
     export: Option<ExportId>,
+    /// Follows who owns [`FRONTEND`].
+    watch: Option<OwnerWatch>,
+    /// Its owner now, the only caller taken.
+    frontend: Option<BusName>,
 }
 impl Resource for Backend {}
 
@@ -50,7 +58,7 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
     if app.has_resource::<Backend>() {
         return app.resource::<Backend>().export.is_some();
     }
-    let export = {
+    let (export, watch) = {
         let mut dbus = app.resource_mut::<DBus>();
         match dbus.bus(bus) {
             Some(mut b) => {
@@ -65,25 +73,63 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
                         Value::from_typed(&Notification::new()),
                     )
                     .property("version", "u", Access::Read, Value::U32(VERSION));
-                b.export(PORTAL_PATH, spec)
+                let export = b
+                    .export(PORTAL_PATH, spec)
                     .inspect_err(|e| tracing::error!("portal: exporting Notification: {e:?}"))
-                    .ok()
+                    .ok();
+                let watch = export.is_some().then(|| b.watch_owner(FRONTEND));
+                (export, watch)
             }
             None => {
                 tracing::error!("portal: the session bus is not connected, no notifications");
-                None
+                (None, None)
             }
         }
     };
     let exported = export.is_some();
-    app.insert_resource(Backend { bus, export });
+    app.insert_resource(Backend {
+        bus,
+        export,
+        watch,
+        frontend: None,
+    });
     app.system(on_call);
+    app.system(on_owner);
     app.system(on_action_invoked);
     exported
 }
 
+/// xdg-desktop-portal started, moved or stopped.
+fn on_owner(app: &mut App, e: &OwnerChanged) {
+    let mut backend = app.resource_mut::<Backend>();
+    if backend.watch == Some(e.watch) {
+        backend.frontend = e.owner.clone();
+    }
+}
+
 fn on_call(app: &mut App, e: &MethodCallReceived) {
-    if app.resource::<Backend>().export != Some(e.export) {
+    let frontend = {
+        let backend = app.resource::<Backend>();
+        if backend.export != Some(e.export) {
+            return;
+        }
+        backend.frontend.clone()
+    };
+    let member = e.call.member().as_str();
+    if !matches!(member, "AddNotification" | "RemoveNotification") {
+        return;
+    }
+    if frontend.is_none() || e.call.sender() != frontend.as_ref() {
+        tracing::warn!(
+            "portal: refused {} from {:?}: not xdg-desktop-portal",
+            e.call.member(),
+            e.call.sender()
+        );
+        app.resource_mut::<DBus>().reply_error(
+            &e.call,
+            ACCESS_DENIED,
+            "Only xdg-desktop-portal may call the backend",
+        );
         return;
     }
     match e.call.member().as_str() {

@@ -6,6 +6,10 @@
 //! tap, with `default-action-target`). Any other key, and a key of the
 //! wrong type, is left out. The sending app gives the card its
 //! group's name, and its icon when `icon` names none that can be drawn.
+//!
+//! Not supported yet, and ignored: `sound` (no sound is played),
+//! `category`, `display-hint`, and a button's `purpose`. A `high`
+//! `priority` is shown as a normal one.
 
 use std::collections::HashMap;
 

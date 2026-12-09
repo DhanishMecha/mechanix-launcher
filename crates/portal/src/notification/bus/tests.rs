@@ -3,7 +3,8 @@ use dbus::fake::{FakeBus, UNIQUE};
 use super::*;
 use crate::notification::sender::tests::installed;
 
-const FRONTEND: &str = ":1.9";
+/// xdg-desktop-portal's connection: the owner of [`super::FRONTEND`].
+const PORTAL: &str = ":1.9";
 
 /// What reached the notifications panel: `(post or withdraw, app_id, id,
 /// "group name: title")`.
@@ -13,6 +14,7 @@ impl Resource for Panel {}
 
 fn backend() -> FakeBus {
     let mut bus = FakeBus::new();
+    bus.owners.insert(super::FRONTEND.into(), PORTAL.into());
     bus.app
         .init_resource::<Panel>()
         .system(|app: &mut App, p: &PostNotification| {
@@ -39,7 +41,7 @@ fn call(iface: &'static str, member: &'static str) -> Message {
     Message::method_call(PORTAL_PATH, member)
         .with_interface(iface)
         .with_destination(UNIQUE)
-        .with_sender(FRONTEND)
+        .with_sender(PORTAL)
 }
 
 /// Sends `msg`, and returns the answer to it.
@@ -181,6 +183,59 @@ fn a_notification_from_no_installed_app_is_refused() {
         );
     }
     assert_eq!(panel(&mut bus), []);
+}
+
+fn add_from(bus: &mut FakeBus, sender: &'static str) -> Message {
+    let msg = call(IFACE, "AddNotification")
+        .with_sender(sender)
+        .with_body(&("org.example.Chat", "msg-1", notification()));
+    ask(bus, msg)
+}
+
+fn portal_moved(bus: &mut FakeBus, old: &str, new: &str) {
+    const DAEMON: &str = "org.freedesktop.DBus";
+    bus.send(
+        Message::signal("/org/freedesktop/DBus", DAEMON, "NameOwnerChanged")
+            .with_sender(DAEMON)
+            .with_body(&(super::FRONTEND, old, new)),
+    );
+    bus.turn();
+}
+
+#[test]
+fn only_xdg_desktop_portal_may_call() {
+    let mut bus = backend();
+    let remove = call(IFACE, "RemoveNotification")
+        .with_sender(":1.42")
+        .with_body(&("org.example.Chat", "msg-1"));
+    for answer in [add_from(&mut bus, ":1.42"), ask(&mut bus, remove)] {
+        assert_eq!(answer.error_name().map(|n| n.as_str()), Some(ACCESS_DENIED));
+    }
+    assert_eq!(panel(&mut bus), []);
+}
+
+#[test]
+fn anyone_may_read_the_version() {
+    let mut bus = backend();
+    let msg = call("org.freedesktop.DBus.Properties", "Get")
+        .with_sender(":1.42")
+        .with_body(&(IFACE, "version"));
+    assert_eq!(
+        ask(&mut bus, msg).body::<(Value,)>().unwrap().0,
+        Value::U32(2)
+    );
+}
+
+#[test]
+fn a_restarted_portal_is_followed() {
+    let mut bus = backend();
+    portal_moved(&mut bus, PORTAL, "");
+    let answer = add_from(&mut bus, PORTAL);
+    assert_eq!(answer.error_name().map(|n| n.as_str()), Some(ACCESS_DENIED));
+
+    portal_moved(&mut bus, "", ":1.77");
+    assert_eq!(add_from(&mut bus, ":1.77").error_name(), None);
+    assert_eq!(panel(&mut bus).len(), 1);
 }
 
 fn press(bus: &mut FakeBus, app_id: &str, action: &str, target: Option<Value>) -> Vec<Message> {
