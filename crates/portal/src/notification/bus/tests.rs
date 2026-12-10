@@ -71,12 +71,16 @@ fn notification() -> Notification {
 }
 
 #[test]
-fn the_version_is_2_and_no_options_are_supported() {
+fn the_version_is_2_and_reply_with_text_is_supported() {
     let mut bus = backend();
     assert_eq!(property(&mut bus, "version"), Value::U32(2));
+    let options = Notification::from([(
+        "button-purpose".to_owned(),
+        Value::from_typed(&vec!["im.reply-with-text".to_owned()]),
+    )]);
     assert_eq!(
         property(&mut bus, "SupportedOptions"),
-        Value::from_typed(&Notification::new())
+        Value::from_typed(&options)
     );
 }
 
@@ -250,12 +254,35 @@ fn press_with(
     target: Option<Value>,
     token: Option<&str>,
 ) -> Vec<Message> {
+    send(bus, app_id, action, target, token, None)
+}
+
+/// Sends `text` as a reply, through the reply button's `action`.
+fn reply(
+    bus: &mut FakeBus,
+    action: &str,
+    target: Option<Value>,
+    token: Option<&str>,
+    text: &str,
+) -> Vec<Message> {
+    send(bus, "org.example.Chat", action, target, token, Some(text))
+}
+
+fn send(
+    bus: &mut FakeBus,
+    app_id: &str,
+    action: &str,
+    target: Option<Value>,
+    token: Option<&str>,
+    response: Option<&str>,
+) -> Vec<Message> {
     bus.app.signal(PortalActionInvoked {
         app_id: app_id.into(),
         id: "msg-1".into(),
         action: action.into(),
         target,
         activation_token: token.map(str::to_owned),
+        response: response.map(str::to_owned),
     });
     bus.turn();
     bus.received()
@@ -388,4 +415,61 @@ fn any_other_action_carries_the_activation_token() {
         .unwrap();
     let data = HashMap::from([("activation-token".to_owned(), Value::Str("tok-1".into()))]);
     assert_eq!(parameter, [target, Value::from_typed(&data)]);
+}
+
+fn hi() -> Value {
+    Value::Str("hi".into())
+}
+
+fn text(t: &str) -> Value {
+    Value::Str(t.into())
+}
+
+#[test]
+fn a_reply_to_an_app_action_follows_its_target() {
+    let mut bus = backend();
+    for (target, expected) in [
+        (Some(hi()), vec![hi(), text("on my way")]),
+        (None, vec![text("on my way")]),
+    ] {
+        let sent = reply(&mut bus, "app.reply", target, Some("tok-1"), "on my way");
+        let call = named(&sent, "ActivateAction").expect("ActivateAction");
+        assert_eq!(
+            call.body::<(String, Vec<Value>, HashMap<String, Value>)>()
+                .unwrap(),
+            ("reply".into(), expected, with_token("tok-1"))
+        );
+        assert!(named(&sent, "ActionInvoked").is_none());
+    }
+}
+
+#[test]
+fn a_reply_to_any_other_action_is_last_after_the_platform_data() {
+    let mut bus = backend();
+    let token = HashMap::from([("activation-token".to_owned(), text("tok-1"))]);
+    let none: HashMap<String, Value> = HashMap::new();
+    for (target, tok, data) in [
+        (Some(hi()), Some("tok-1"), &token),
+        (None, Some("tok-1"), &token),
+        (Some(hi()), None, &none),
+    ] {
+        let sent = reply(&mut bus, "reply", target.clone(), tok, "on my way");
+        let signal = named(&sent, "ActionInvoked").expect("ActionInvoked");
+        let (_, _, action, parameter) = signal
+            .body::<(String, String, String, Vec<Value>)>()
+            .unwrap();
+        assert_eq!(action, "reply");
+        let mut expected: Vec<Value> = target.into_iter().collect();
+        expected.push(Value::from_typed(data));
+        expected.push(text("on my way"));
+        assert_eq!(parameter, expected);
+    }
+}
+
+#[test]
+fn a_reply_does_not_bring_the_app_up() {
+    let mut bus = backend();
+    let sent = reply(&mut bus, "reply", None, Some("tok-1"), "on my way");
+    assert!(named(&sent, "ActionInvoked").is_some());
+    assert!(named(&sent, "Activate").is_none());
 }

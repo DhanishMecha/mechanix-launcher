@@ -2,6 +2,9 @@
 /// button.
 pub const DEFAULT: &str = "default";
 
+/// The key of the button that opens a field to reply in.
+pub const INLINE_REPLY: &str = "inline-reply";
+
 #[derive(Default, Debug, Clone)]
 pub struct NotificationActions(Vec<(String, String)>);
 

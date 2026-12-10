@@ -4,6 +4,8 @@
 //! The frontend passes each app's `AddNotification` and
 //! `RemoveNotification` on, with the app's ID; they become the
 //! notifications panel's `PostNotification` and `WithdrawNotification`.
+//! A button pressed, a tap or a reply sent on its card comes back as
+//! `PortalActionInvoked`, which `bus` passes to the app.
 //!
 //! - `bus`: the interface.
 //! - `icon`: a notification's own icon.

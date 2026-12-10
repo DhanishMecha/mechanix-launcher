@@ -238,6 +238,7 @@ mod tests {
             action: "app.open".into(),
             target: None,
             activation_token: None,
+            response: None,
         })
     }
 
@@ -478,6 +479,7 @@ mod tests {
                 action: "app.open".into(),
                 target: None,
             }),
+            reply: None,
         };
         let e = entry(source, None, None);
         let (app_id, invoked) = invocation(&e, "default").unwrap();

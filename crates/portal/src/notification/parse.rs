@@ -2,20 +2,39 @@
 //!
 //! Read: `title`, `body` (plain text), `markup-body` (shown instead of
 //! `body` when both are sent), `priority`, `icon`, `buttons` (the first
-//! three with a label and an action) and `default-action` (invoked by a
-//! tap, with `default-action-target`). Any other key, and a key of the
+//! three with a label and an action; the first whose `purpose` is
+//! `im.reply-with-text` opens a field to reply in, and is labelled
+//! "Reply" if it has no label) and `default-action` (invoked by a tap,
+//! with `default-action-target`). Any other key, and a key of the
 //! wrong type, is left out. The sending app gives the card its
 //! group's name, and its icon when `icon` names none that can be drawn.
 //!
-//! Not supported yet, and ignored: `sound` (no sound is played),
-//! `category`, `display-hint`, and a button's `purpose`. A `high`
-//! `priority` is shown as a normal one.
+//! Not supported yet, and ignored:
+//!
+//! - `sound`: nothing in the launcher plays audio; the pulseaudio crate
+//!   only follows and sets volume.
+//! - `display-hint`: the card has no way to be a banner only
+//!   (`transient`), to skip its banner (`tray`), to be kept from being
+//!   dismissed (`persistent`), or to be replaced rather than updated
+//!   (`show-as-new`). `hide-on-lock-screen` and
+//!   `hide-content-on-lock-screen` would do nothing: the lock screen shows
+//!   no notifications.
+//! - `category`: no category is shown differently from another.
+//! - Any other button `purpose`: the card has no buttons drawn by purpose
+//!   (a call's accept, decline or hang-up), and does not invoke a
+//!   `system.custom-alert` itself. A button without a label is left out,
+//!   even when its purpose would name it; a second `im.reply-with-text`
+//!   is a plain button.
+//!
+//! A `high` `priority` is shown as a normal one: a card has three
+//! urgencies, and `urgent` takes the critical one. Links in `markup-body`
+//! are not followed.
 
 use std::collections::HashMap;
 
 use apps::IconDirs;
 use mecha_wayland::prelude::*;
-use notifications::actions::{DEFAULT, NotificationActions};
+use notifications::actions::{DEFAULT, INLINE_REPLY, NotificationActions};
 use notifications::hints::{Hints, Urgency};
 use notifications::markup::Markup;
 use notifications::notification_store::PortalAction;
@@ -27,15 +46,23 @@ use super::sender::Sender;
 /// The most buttons a card shows.
 const MAX_BUTTONS: usize = 3;
 
+/// The purpose of a button that opens a field to reply in.
+pub(super) const REPLY_WITH_TEXT: &str = "im.reply-with-text";
+
 /// `vardict`, sent by `sender`, as a card's notification, what each of
-/// its buttons asks of the app (its action key is the index), and what a
-/// tap asks (its key is [`DEFAULT`]). A themed icon is looked up in
-/// `icon_dirs`.
+/// its buttons asks of the app (its action key is the index), what a
+/// tap asks (its key is [`DEFAULT`]), and what a reply asks (its key is
+/// [`INLINE_REPLY`]). A themed icon is looked up in `icon_dirs`.
 pub(super) fn notification(
     sender: &Sender,
     vardict: &HashMap<String, Value>,
     icon_dirs: &IconDirs,
-) -> (Notification, Vec<PortalAction>, Option<PortalAction>) {
+) -> (
+    Notification,
+    Vec<PortalAction>,
+    Option<PortalAction>,
+    Option<PortalAction>,
+) {
     let text = |key: &str| vardict.get(key).and_then(|v| v.get::<String>().ok());
     let body = match (text("markup-body"), text("body")) {
         (Some(markup), _) => Markup::parse(&markup),
@@ -46,18 +73,24 @@ pub(super) fn notification(
         .get("icon")
         .and_then(|v| icon::icon(v, icon_dirs))
         .or_else(|| sender.icon.clone().map(icon::file_image));
-    let (labels, actions): (Vec<String>, Vec<PortalAction>) = buttons(vardict).into_iter().unzip();
     let default_action = text("default-action")
         .filter(|action| !action.is_empty())
         .map(|action| PortalAction {
             action,
             target: vardict.get("default-action-target").map(unwrapped).cloned(),
         });
-    let mut keys: Vec<(String, String)> = labels
-        .into_iter()
-        .enumerate()
-        .map(|(i, label)| (i.to_string(), label))
-        .collect();
+    let mut keys: Vec<(String, String)> = Vec::new();
+    let mut actions = Vec::new();
+    let mut reply = None;
+    for (label, action, replies) in buttons(vardict) {
+        if replies && reply.is_none() {
+            keys.push((INLINE_REPLY.into(), label));
+            reply = Some(action);
+        } else {
+            keys.push((actions.len().to_string(), label));
+            actions.push(action);
+        }
+    }
     if default_action.is_some() {
         keys.push((DEFAULT.into(), String::new()));
     }
@@ -73,12 +106,13 @@ pub(super) fn notification(
         }),
         ..Default::default()
     };
-    (card, actions, default_action)
+    (card, actions, default_action, reply)
 }
 
 /// The first [`MAX_BUTTONS`] buttons with a label and an action, as
-/// `(label, action)`.
-fn buttons(vardict: &HashMap<String, Value>) -> Vec<(String, PortalAction)> {
+/// `(label, action, replies)`: `replies` when its purpose is
+/// [`REPLY_WITH_TEXT`], which also names a button that has no label.
+fn buttons(vardict: &HashMap<String, Value>) -> Vec<(String, PortalAction, bool)> {
     let Some(Value::Array { items, .. }) = vardict.get("buttons").map(unwrapped) else {
         return Vec::new();
     };
@@ -94,16 +128,20 @@ fn buttons(vardict: &HashMap<String, Value>) -> Vec<(String, PortalAction)> {
                     .find(|(k, _)| matches!(k, Value::Str(k) if k == name))
                     .map(|(_, v)| unwrapped(v))
             };
-            let (Some(Value::Str(label)), Some(Value::Str(action))) =
-                (field("label"), field("action"))
-            else {
+            let replies = matches!(field("purpose"), Some(Value::Str(p)) if p == REPLY_WITH_TEXT);
+            let label = match field("label") {
+                Some(Value::Str(label)) if !label.is_empty() => label.clone(),
+                _ if replies => "Reply".into(),
+                _ => return None,
+            };
+            let Some(Value::Str(action)) = field("action") else {
                 return None;
             };
             let action = PortalAction {
                 action: action.clone(),
                 target: field("target").cloned(),
             };
-            (!label.is_empty() && !action.action.is_empty()).then(|| (label.clone(), action))
+            (!action.action.is_empty()).then_some((label, action, replies))
         })
         .take(MAX_BUTTONS)
         .collect()
@@ -139,13 +177,18 @@ mod tests {
     }
 
     fn with_buttons(entries: &[(&str, Value)]) -> (Notification, Vec<PortalAction>) {
-        let (n, actions, _) = parse_all(entries);
+        let (n, actions, _, _) = parse_all(entries);
         (n, actions)
     }
 
     fn parse_all(
         entries: &[(&str, Value)],
-    ) -> (Notification, Vec<PortalAction>, Option<PortalAction>) {
+    ) -> (
+        Notification,
+        Vec<PortalAction>,
+        Option<PortalAction>,
+        Option<PortalAction>,
+    ) {
         let vardict = entries
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
@@ -178,7 +221,7 @@ mod tests {
             name: "Chat".into(),
             icon: None,
         };
-        let (n, _, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
+        let (n, _, _, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
         assert!(n.image.is_none());
     }
 
@@ -342,7 +385,7 @@ mod tests {
 
     #[test]
     fn the_default_action_is_kept_for_a_tap() {
-        let (n, actions, default) = parse_all(&[
+        let (n, actions, default, _) = parse_all(&[
             ("default-action", s("app.open")),
             (
                 "default-action-target",
@@ -369,6 +412,85 @@ mod tests {
         assert_eq!(shown, ["Reply"]);
     }
 
+    fn reply_button(fields: &[(&str, Value)]) -> Value {
+        let mut fields = fields.to_vec();
+        fields.push(("purpose", s("im.reply-with-text")));
+        button(&fields)
+    }
+
+    #[test]
+    fn a_reply_with_text_button_opens_a_field() {
+        let (n, actions, _, reply) = parse_all(&[(
+            "buttons",
+            buttons(vec![
+                button(&[("label", s("Open")), ("action", s("app.open"))]),
+                reply_button(&[
+                    ("label", s("Answer")),
+                    ("action", s("app.reply")),
+                    ("target", s("thread-7")),
+                ]),
+                button(&[("label", s("Mute")), ("action", s("app.mute"))]),
+            ]),
+        )]);
+        assert_eq!(
+            labels(&n),
+            [
+                ("0".into(), "Open".into()),
+                (INLINE_REPLY.into(), "Answer".into()),
+                ("1".into(), "Mute".into()),
+            ]
+        );
+        let names: Vec<&str> = actions.iter().map(|a| a.action.as_str()).collect();
+        assert_eq!(names, ["app.open", "app.mute"]);
+        assert_eq!(
+            reply,
+            Some(PortalAction {
+                action: "app.reply".into(),
+                target: Some(s("thread-7")),
+            })
+        );
+    }
+
+    #[test]
+    fn a_reply_button_without_a_label_is_called_reply() {
+        let (n, _, _, reply) = parse_all(&[(
+            "buttons",
+            buttons(vec![reply_button(&[("action", s("reply"))])]),
+        )]);
+        assert_eq!(labels(&n), [(INLINE_REPLY.into(), "Reply".into())]);
+        assert!(reply.is_some());
+    }
+
+    #[test]
+    fn only_the_first_reply_button_opens_a_field() {
+        let (n, actions, _, reply) = parse_all(&[(
+            "buttons",
+            buttons(vec![
+                reply_button(&[("label", s("Reply")), ("action", s("first"))]),
+                reply_button(&[("label", s("Reply all")), ("action", s("second"))]),
+            ]),
+        )]);
+        assert_eq!(
+            labels(&n),
+            [
+                (INLINE_REPLY.into(), "Reply".into()),
+                ("0".into(), "Reply all".into()),
+            ]
+        );
+        assert_eq!(reply.unwrap().action, "first");
+        assert_eq!(actions[0].action, "second");
+    }
+
+    #[test]
+    fn a_reply_button_needs_an_action() {
+        let (n, _, _, reply) = parse_all(&[(
+            "buttons",
+            buttons(vec![reply_button(&[("label", s("Reply"))])]),
+        )]);
+        assert!(labels(&n).is_empty());
+        assert_eq!(reply, None);
+    }
+
     #[test]
     fn no_default_action_is_no_tap() {
         for entries in [
@@ -377,7 +499,7 @@ mod tests {
             vec![("default-action", Value::U32(1))],
             vec![("default-action-target", s("orphan"))],
         ] {
-            let (n, _, default) = parse_all(&entries);
+            let (n, _, default, _) = parse_all(&entries);
             assert_eq!(default, None);
             assert!(!n.actions.has_default());
         }

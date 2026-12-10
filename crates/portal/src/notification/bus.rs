@@ -18,10 +18,16 @@
 //! one. The compositor's activation token, when one came, lets the app's
 //! window take the focus: it is in the platform data of `ActivateAction`
 //! and `Activate` (as `activation-token` and `desktop-startup-id`), and
-//! the last item of `ActionInvoked`'s parameter is `{activation-token}`.
+//! the next item of `ActionInvoked`'s parameter is `{activation-token}`.
 //!
-//! `SupportedOptions` is empty: no `category`, button `purpose` or `sound`
-//! is understood yet.
+//! A reply sent from a card's field is its reply button's action with the
+//! text added: after the target in `ActivateAction`'s parameter, and as the
+//! last item of `ActionInvoked`'s, after the platform data (empty when no
+//! token came). The app is not asked to `Activate` for a reply: inline,
+//! it stays where it is.
+//!
+//! `SupportedOptions` has `button-purpose`: `im.reply-with-text`. No
+//! `category`, other purpose or `sound` is understood yet (see `parse`).
 
 use std::collections::HashMap;
 
@@ -70,7 +76,7 @@ pub(super) fn install(app: &mut App, bus: BusId) -> bool {
                         "SupportedOptions",
                         "a{sv}",
                         Access::Read,
-                        Value::from_typed(&Notification::new()),
+                        Value::from_typed(&supported_options()),
                     )
                     .property("version", "u", Access::Read, Value::U32(VERSION));
                 let export = b
@@ -155,7 +161,7 @@ fn add(app: &mut App, call: &IncomingCall) {
             .reply_error(call, INVALID_ARGS, "Unknown app");
         return;
     };
-    let (card, actions, default_action) = {
+    let (card, actions, default_action, reply) = {
         let installed = app.resource::<sender::Installed>();
         parse::notification(&sender, &notification, &installed.icon_dirs)
     };
@@ -165,6 +171,7 @@ fn add(app: &mut App, call: &IncomingCall) {
         notification: card,
         actions,
         default_action,
+        reply,
     });
     app.resource_mut::<DBus>().reply(call, &());
 }
@@ -181,7 +188,8 @@ fn remove(app: &mut App, call: &IncomingCall) {
     app.resource_mut::<DBus>().reply(call, &());
 }
 
-/// A portal card's action, from a button or a tap: pass it to the app.
+/// A portal card's action, from a button, a tap or a reply: pass it to
+/// the app.
 fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
     let (bus, exported) = {
         let backend = app.resource::<Backend>();
@@ -198,6 +206,7 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
     );
     let parameter: Vec<Value> = e.target.iter().cloned().collect();
     let token = e.activation_token.as_deref();
+    let response = e.response.as_deref();
     let platform_data = platform_data(token);
     let application = application(&e.app_id);
     if application.is_none() {
@@ -208,6 +217,8 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
     }
     let mut dbus = app.resource_mut::<DBus>();
     if let (Some(name), Some((dest, path))) = (e.action.strip_prefix("app."), &application) {
+        let mut parameter = parameter;
+        parameter.extend(response.map(|text| Value::Str(text.to_owned())));
         if let Some(b) = dbus.bus(bus) {
             b.object(dest.clone(), path.clone()).call_no_reply(
                 APPLICATION,
@@ -217,7 +228,7 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
         }
         return;
     }
-    if let (Some((dest, path)), Some(b)) = (&application, dbus.bus(bus)) {
+    if let (Some((dest, path)), Some(b), None) = (&application, dbus.bus(bus), response) {
         b.object(dest.clone(), path.clone()).call_no_reply(
             APPLICATION,
             "Activate",
@@ -233,7 +244,7 @@ fn on_action_invoked(app: &mut App, e: &PortalActionInvoked) {
                 &e.app_id,
                 &e.id,
                 &e.action,
-                signal_parameter(parameter, token),
+                signal_parameter(parameter, token, response),
             ),
         );
     }
@@ -252,13 +263,30 @@ fn platform_data(token: Option<&str>) -> HashMap<String, Value> {
 }
 
 /// `ActionInvoked`'s parameter: the target, if any, then the platform data
-/// with the activation token, if one came.
-fn signal_parameter(mut parameter: Vec<Value>, token: Option<&str>) -> Vec<Value> {
-    if let Some(token) = token {
-        let data = HashMap::from([("activation-token".to_owned(), Value::Str(token.to_owned()))]);
+/// with the activation token, if one came or a reply follows, then the
+/// reply's text.
+fn signal_parameter(
+    mut parameter: Vec<Value>,
+    token: Option<&str>,
+    response: Option<&str>,
+) -> Vec<Value> {
+    if token.is_some() || response.is_some() {
+        let data: HashMap<String, Value> = token
+            .map(|token| ("activation-token".to_owned(), Value::Str(token.to_owned())))
+            .into_iter()
+            .collect();
         parameter.push(Value::from_typed(&data));
     }
+    parameter.extend(response.map(|text| Value::Str(text.to_owned())));
     parameter
+}
+
+/// `SupportedOptions`: the button purpose that opens a field to reply in.
+fn supported_options() -> Notification {
+    Notification::from([(
+        "button-purpose".to_owned(),
+        Value::from_typed(&vec![parse::REPLY_WITH_TEXT.to_owned()]),
+    )])
 }
 
 /// The bus name and object path `org.freedesktop.Application` is found at

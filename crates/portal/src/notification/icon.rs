@@ -3,6 +3,14 @@
 //! The portal sends it as `("themed", as names)`, tried in order, or as
 //! `("file-descriptor", h)`, a file holding a PNG or an SVG. Anything else,
 //! or a file in another format, is no icon.
+//!
+//! Not supported yet:
+//!
+//! - A JPEG file, which the portal allows: a card's image is a PNG, an SVG
+//!   or a path, and nothing here decodes a JPEG.
+//! - An icon given as a plain string, one themed name, which the portal
+//!   still accepts.
+//! - `("bytes", ay)`: version 2 of the backend never sends it.
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

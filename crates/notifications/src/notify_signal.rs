@@ -1,10 +1,12 @@
+use crate::actions::INLINE_REPLY;
 use crate::card::{Card, SnoozeCard, UpdateCard};
 use crate::card_list::{AddEntry, CardList, ClearGroup};
 use crate::dbus::{DbusSignal, emit_signal};
 use crate::dbus_spec::NOTIFIFICATION_DISMISSED;
 use crate::group::RemoveCard;
+use crate::invoke::Invoked;
 use crate::millis::Millis;
-use crate::notification_store::{Entry, NotificationStore};
+use crate::notification_store::{Entry, NotificationStore, Source};
 use crate::notifications::NotificationsCenter;
 use crate::options_menu::ShowOptionsMenu;
 use NotificationSignal::SnoozeNotifiation;
@@ -142,6 +144,29 @@ pub fn notify_signal(app: &mut App, notify_signal: &NotificationSignal) {
             }
         }
         NotificationSignal::ReplyToNotifications(id, text) => {
+            // A portal card's reply is its reply action, with the text.
+            let portal = app.resource::<NotificationStore>().get(*id).and_then(|e| {
+                let Source::Portal { app_id, .. } = &e.source else {
+                    return None;
+                };
+                Some((
+                    app_id.clone(),
+                    crate::post::invoked(&e.source, INLINE_REPLY),
+                ))
+            });
+            if let Some((app_id, invoked)) = portal {
+                match invoked {
+                    Some(mut invoked) => {
+                        invoked.response = Some(text.clone());
+                        crate::invoke::invoke(app, *id, &app_id, Invoked::Portal(invoked));
+                    }
+                    None => app.signal(NotificationSignal::RemoveNotification(
+                        *id,
+                        NOTIFIFICATION_DISMISSED,
+                    )),
+                }
+                return;
+            }
             emit_signal(app, &DbusSignal::NotificationReplied(*id, text.clone()));
             app.signal(NotificationSignal::RemoveNotification(
                 *id,
@@ -201,6 +226,7 @@ mod tests {
             id: "a".into(),
             actions: Vec::new(),
             default_action: None,
+            reply: None,
         };
         let entries = vec![
             entry(1, Source::Freedesktop),

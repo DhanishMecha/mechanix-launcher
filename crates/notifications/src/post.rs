@@ -3,28 +3,30 @@
 //!
 //! Posting under a key already shown updates that card in place;
 //! withdrawing removes it. Neither, nor closing such a card, is announced
-//! on `org.freedesktop.Notifications`. Pressing one of its buttons, or
-//! tapping it when it has a default action, raises [`PortalActionInvoked`]
-//! instead.
+//! on `org.freedesktop.Notifications`. Pressing one of its buttons,
+//! tapping it when it has a default action, or sending a reply when it
+//! has a reply action, raises [`PortalActionInvoked`] instead.
 
 use std::time::SystemTime;
 
 use mecha_wayland::prelude::*;
 
-use crate::actions::DEFAULT;
+use crate::actions::{DEFAULT, INLINE_REPLY};
 use crate::dbus_spec::NOTIFICATIONS_CLOSED;
 use crate::notification_store::{NotificationStore, PortalAction, Source};
 use crate::notify::Notification;
 use crate::notify_signal::NotificationSignal;
 
 /// Show `notification` as `app_id`'s `id`. Its action keys are indexes
-/// into `actions`, and [`DEFAULT`] for `default_action`.
+/// into `actions`, [`DEFAULT`] for `default_action`, and [`INLINE_REPLY`]
+/// for `reply`.
 pub struct PostNotification {
     pub app_id: String,
     pub id: String,
     pub notification: Notification,
     pub actions: Vec<PortalAction>,
     pub default_action: Option<PortalAction>,
+    pub reply: Option<PortalAction>,
 }
 
 impl Signal for PostNotification {}
@@ -37,8 +39,8 @@ pub struct WithdrawNotification {
 
 impl Signal for WithdrawNotification {}
 
-/// A button of `app_id`'s `id` was pressed, or the card tapped: `action`,
-/// with `target`.
+/// A button of `app_id`'s `id` was pressed, the card tapped, or a reply
+/// sent: `action`, with `target`, and the reply's text as `response`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PortalActionInvoked {
     pub app_id: String,
@@ -46,6 +48,7 @@ pub struct PortalActionInvoked {
     pub action: String,
     pub target: Option<Value>,
     pub activation_token: Option<String>,
+    pub response: Option<String>,
 }
 
 impl Signal for PortalActionInvoked {}
@@ -58,14 +61,15 @@ pub(crate) fn invoked(source: &Source, key: &str) -> Option<PortalActionInvoked>
         id,
         actions,
         default_action,
+        reply,
     } = source
     else {
         return None;
     };
-    let pressed = if key == DEFAULT {
-        default_action.as_ref()?
-    } else {
-        actions.get(key.parse::<usize>().ok()?)?
+    let pressed = match key {
+        DEFAULT => default_action.as_ref()?,
+        INLINE_REPLY => reply.as_ref()?,
+        _ => actions.get(key.parse::<usize>().ok()?)?,
     };
     Some(PortalActionInvoked {
         app_id: app_id.clone(),
@@ -73,6 +77,7 @@ pub(crate) fn invoked(source: &Source, key: &str) -> Option<PortalActionInvoked>
         action: pressed.action.clone(),
         target: pressed.target.clone(),
         activation_token: None,
+        response: None,
     })
 }
 
@@ -85,6 +90,7 @@ pub fn on_post(app: &mut App, post: &PostNotification) {
         id: post.id.clone(),
         actions: post.actions.clone(),
         default_action: post.default_action.clone(),
+        reply: post.reply.clone(),
     };
     if let Some(id) = shown {
         if let Some(entry) = app.resource_mut::<NotificationStore>().get_mut(id) {

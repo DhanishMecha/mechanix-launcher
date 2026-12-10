@@ -1,6 +1,6 @@
 //! Posting and withdrawing under a key: a new card, an update in place,
-//! a removal, keys from different apps kept apart, and buttons and taps
-//! that go back to their app.
+//! a removal, keys from different apps kept apart, and buttons, taps and
+//! replies that go back to their app.
 //!
 //! The fixture has no D-Bus: a D-Bus signal would panic, so a card
 //! withdrawn without one proves nothing was announced.
@@ -8,7 +8,8 @@
 use mecha_wayland::prelude::*;
 
 use super::sources::panel;
-use crate::actions::{DEFAULT, NotificationActions};
+use crate::action_button::ActionButton;
+use crate::actions::{DEFAULT, INLINE_REPLY, NotificationActions};
 use crate::card::Card;
 use crate::card_actions::CardActions;
 use crate::group::CardGroup;
@@ -19,6 +20,7 @@ use crate::notify_signal::NotificationSignal;
 use crate::post::{
     PortalActionInvoked, PostNotification, WithdrawNotification, on_post, on_withdraw,
 };
+use crate::reply_field::ReplyField;
 
 /// The actions raised for apps, in order.
 #[derive(Default)]
@@ -73,6 +75,7 @@ fn post_full(
         },
         actions,
         default_action,
+        reply: None,
     });
     settle(app);
 }
@@ -140,6 +143,7 @@ fn posting_shows_a_card_under_the_key() {
             id: "msg-1".into(),
             actions: Vec::new(),
             default_action: None,
+            reply: None,
         }
     );
 }
@@ -221,6 +225,7 @@ fn pressing_a_button_asks_its_app_and_removes_the_card() {
             action: "app.reply".into(),
             target: reply,
             activation_token: None,
+            response: None,
         }]
     );
     assert_eq!(cards(&mut app), []);
@@ -321,6 +326,7 @@ fn tapping_a_lone_card_invokes_its_default_action() {
             action: "app.open".into(),
             target,
             activation_token: None,
+            response: None,
         }]
     );
     assert_eq!(cards(&mut app), []);
@@ -412,4 +418,151 @@ fn the_default_action_is_not_a_button() {
 
     let (_, bar) = app.widgets::<CardActions>().next().unwrap();
     assert_eq!(bar.len(), 1);
+}
+
+/// Taps `node` as a finger does: `Clicked` goes to it and to each node
+/// above it up to its card's content, deepest first.
+fn tap_on(app: &mut App, node: NodeId) {
+    let (card, _) = app.widgets::<Card>().next().unwrap();
+    let content = app.children(card).unwrap()[0];
+    let mut hit = vec![node];
+    while *hit.last().unwrap() != content {
+        let above = app.parent(*hit.last().unwrap()).unwrap();
+        hit.push(above);
+    }
+    let clicked = Clicked {
+        contact: ContactId::Mouse,
+        position: Point::ZERO,
+    };
+    app.emit(clicked, hit);
+    settle(app);
+}
+
+#[test]
+fn pressing_a_button_does_not_also_tap_the_card() {
+    let mut app = app();
+    post_full(
+        &mut app,
+        "org.example.Chat",
+        "msg-1",
+        "a",
+        vec![action("app.mark-read", None)],
+        Some(action("app.open", None)),
+    );
+    let (button, _) = app.widgets::<ActionButton>().next().unwrap();
+
+    tap_on(&mut app, button);
+
+    let names: Vec<String> = invoked(&mut app).into_iter().map(|i| i.action).collect();
+    assert_eq!(names, ["app.mark-read"]);
+}
+
+#[test]
+fn reply_opens_its_field_without_tapping_the_card() {
+    let mut app = app();
+    let buttons = vec![
+        (INLINE_REPLY.into(), "Reply".into()),
+        (DEFAULT.into(), String::new()),
+    ];
+    app.signal(PostNotification {
+        app_id: "org.example.Chat".into(),
+        id: "msg-1".into(),
+        notification: Notification {
+            app_name: "org.example.Chat".into(),
+            summary: "msg-1".into(),
+            actions: NotificationActions::from_pairs(buttons),
+            ..Default::default()
+        },
+        actions: Vec::new(),
+        default_action: Some(action("app.open", None)),
+        reply: Some(action("app.reply", None)),
+    });
+    settle(&mut app);
+    let (button, _) = app.widgets::<ActionButton>().next().unwrap();
+    let (field, _) = app.widgets::<ReplyField>().next().unwrap();
+
+    tap_on(&mut app, button);
+
+    assert_eq!(invoked(&mut app), []);
+    let shown = app.component::<LayoutStyle>(field).unwrap().display != Display::Hidden;
+    assert!(shown, "the field opens");
+
+    // The field's first child is its input.
+    let input = app.children(field).unwrap()[0];
+    tap_on(&mut app, input);
+
+    assert_eq!(invoked(&mut app), []);
+}
+
+/// Posts with a reply button for `reply`, and nothing else.
+fn post_reply(app: &mut App, id: &str, reply: Option<PortalAction>) {
+    let buttons = vec![(INLINE_REPLY.into(), "Reply".into())];
+    app.signal(PostNotification {
+        app_id: "org.example.Chat".into(),
+        id: id.into(),
+        notification: Notification {
+            app_name: "org.example.Chat".into(),
+            summary: id.into(),
+            actions: NotificationActions::from_pairs(buttons),
+            ..Default::default()
+        },
+        actions: Vec::new(),
+        default_action: None,
+        reply,
+    });
+    settle(app);
+}
+
+fn reply(app: &mut App, id: u32, text: &str) {
+    app.signal(NotificationSignal::ReplyToNotifications(id, text.into()));
+    settle(app);
+}
+
+#[test]
+fn a_reply_asks_the_reply_action_with_its_text() {
+    let mut app = app();
+    let target = Some(Value::Str("thread-7".into()));
+    post_reply(&mut app, "msg-1", Some(action("app.reply", target.clone())));
+    let id = shown(&app, "org.example.Chat", "msg-1").unwrap();
+
+    reply(&mut app, id, "on my way");
+
+    assert_eq!(
+        invoked(&mut app),
+        [PortalActionInvoked {
+            app_id: "org.example.Chat".into(),
+            id: "msg-1".into(),
+            action: "app.reply".into(),
+            target,
+            activation_token: None,
+            response: Some("on my way".into()),
+        }]
+    );
+    assert_eq!(cards(&mut app), []);
+}
+
+#[test]
+fn a_reply_without_a_reply_action_asks_nothing() {
+    let mut app = app();
+    post_reply(&mut app, "msg-1", None);
+    let id = shown(&app, "org.example.Chat", "msg-1").unwrap();
+
+    reply(&mut app, id, "hi");
+
+    assert_eq!(invoked(&mut app), []);
+    assert_eq!(cards(&mut app), []);
+}
+
+#[test]
+fn the_reply_key_names_the_reply_action() {
+    let source = Source::Portal {
+        app_id: "org.example.Chat".into(),
+        id: "msg-1".into(),
+        actions: Vec::new(),
+        default_action: None,
+        reply: Some(action("app.reply", None)),
+    };
+    let invoked = crate::post::invoked(&source, INLINE_REPLY).unwrap();
+    assert_eq!(invoked.action, "app.reply");
+    assert_eq!(invoked.response, None);
 }

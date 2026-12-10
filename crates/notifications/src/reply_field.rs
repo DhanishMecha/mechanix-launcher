@@ -1,4 +1,4 @@
-use crate::card::Card;
+use crate::card::{Card, take_tap};
 use crate::card_actions::{ActionPressed, CardActions, ToggleActions};
 use crate::notify_signal::NotificationSignal::ReplyToNotifications;
 use crate::style::space;
@@ -27,6 +27,7 @@ impl Widget for ReplyField {
         let card = b.card;
 
         s.on::<ActionPressed>(me, |ctx, _| open(ctx, true));
+        s.on::<Clicked>(me, move |ctx, _| take_tap(ctx, card));
 
         let font = s.font(FontWeight::Regular);
 
