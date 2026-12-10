@@ -1,4 +1,5 @@
 use dbus::fake::{FakeBus, UNIQUE};
+use notifications::post::PostNotification;
 
 use super::*;
 use crate::notification::sender::tests::installed;

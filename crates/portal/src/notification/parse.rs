@@ -39,6 +39,7 @@ use notifications::hints::{Hints, Urgency};
 use notifications::markup::Markup;
 use notifications::notification_store::PortalAction;
 use notifications::notify::Notification;
+use notifications::post::PostNotification;
 
 use super::icon::{self, unwrapped};
 use super::sender::Sender;
@@ -49,20 +50,18 @@ const MAX_BUTTONS: usize = 3;
 /// The purpose of a button that opens a field to reply in.
 pub(super) const REPLY_WITH_TEXT: &str = "im.reply-with-text";
 
-/// `vardict`, sent by `sender`, as a card's notification, what each of
-/// its buttons asks of the app (its action key is the index), what a
-/// tap asks (its key is [`DEFAULT`]), and what a reply asks (its key is
-/// [`INLINE_REPLY`]). A themed icon is looked up in `icon_dirs`.
+/// `vardict`, sent by `sender` as its `id`, as the card to post: its
+/// notification, what each of its buttons asks of the app (its action key
+/// is the index), what a tap asks (its key is [`DEFAULT`]), and what a
+/// reply asks (its key is [`INLINE_REPLY`]). A themed icon is looked up
+/// in `icon_dirs`.
 pub(super) fn notification(
     sender: &Sender,
+    app_id: String,
+    id: String,
     vardict: &HashMap<String, Value>,
     icon_dirs: &IconDirs,
-) -> (
-    Notification,
-    Vec<PortalAction>,
-    Option<PortalAction>,
-    Option<PortalAction>,
-) {
+) -> PostNotification {
     let text = |key: &str| vardict.get(key).and_then(|v| v.get::<String>().ok());
     let body = match (text("markup-body"), text("body")) {
         (Some(markup), _) => Markup::parse(&markup),
@@ -94,7 +93,7 @@ pub(super) fn notification(
     if default_action.is_some() {
         keys.push((DEFAULT.into(), String::new()));
     }
-    let card = Notification {
+    let notification = Notification {
         app_name: sender.name.clone(),
         summary: text("title").unwrap_or_default(),
         body,
@@ -106,7 +105,14 @@ pub(super) fn notification(
         }),
         ..Default::default()
     };
-    (card, actions, default_action, reply)
+    PostNotification {
+        app_id,
+        id,
+        notification,
+        actions,
+        default_action,
+        reply,
+    }
 }
 
 /// The first [`MAX_BUTTONS`] buttons with a label and an action, as
@@ -163,7 +169,7 @@ mod tests {
     use notifications::image::Image;
 
     use super::*;
-    use crate::notification::sender::tests::installed;
+    use crate::notification::sender::tests::{CHAT, installed};
 
     fn chat() -> Sender {
         Sender {
@@ -173,27 +179,26 @@ mod tests {
     }
 
     fn parse(entries: &[(&str, Value)]) -> Notification {
-        with_buttons(entries).0
+        parse_all(entries).notification
     }
 
     fn with_buttons(entries: &[(&str, Value)]) -> (Notification, Vec<PortalAction>) {
-        let (n, actions, _, _) = parse_all(entries);
-        (n, actions)
+        let post = parse_all(entries);
+        (post.notification, post.actions)
     }
 
-    fn parse_all(
-        entries: &[(&str, Value)],
-    ) -> (
-        Notification,
-        Vec<PortalAction>,
-        Option<PortalAction>,
-        Option<PortalAction>,
-    ) {
+    fn parse_all(entries: &[(&str, Value)]) -> PostNotification {
         let vardict = entries
             .iter()
             .map(|(k, v)| (k.to_string(), v.clone()))
             .collect();
-        notification(&chat(), &vardict, &installed().icon_dirs)
+        notification(
+            &chat(),
+            CHAT.into(),
+            "msg-1".into(),
+            &vardict,
+            &installed().icon_dirs,
+        )
     }
 
     fn s(text: &str) -> Value {
@@ -221,7 +226,14 @@ mod tests {
             name: "Chat".into(),
             icon: None,
         };
-        let (n, _, _, _) = notification(&iconless, &HashMap::new(), &installed().icon_dirs);
+        let n = notification(
+            &iconless,
+            CHAT.into(),
+            "msg-1".into(),
+            &HashMap::new(),
+            &installed().icon_dirs,
+        )
+        .notification;
         assert!(n.image.is_none());
     }
 
@@ -385,7 +397,12 @@ mod tests {
 
     #[test]
     fn the_default_action_is_kept_for_a_tap() {
-        let (n, actions, default, _) = parse_all(&[
+        let PostNotification {
+            notification: n,
+            actions,
+            default_action: default,
+            ..
+        } = parse_all(&[
             ("default-action", s("app.open")),
             (
                 "default-action-target",
@@ -420,7 +437,12 @@ mod tests {
 
     #[test]
     fn a_reply_with_text_button_opens_a_field() {
-        let (n, actions, _, reply) = parse_all(&[(
+        let PostNotification {
+            notification: n,
+            actions,
+            reply,
+            ..
+        } = parse_all(&[(
             "buttons",
             buttons(vec![
                 button(&[("label", s("Open")), ("action", s("app.open"))]),
@@ -453,7 +475,11 @@ mod tests {
 
     #[test]
     fn a_reply_button_without_a_label_is_called_reply() {
-        let (n, _, _, reply) = parse_all(&[(
+        let PostNotification {
+            notification: n,
+            reply,
+            ..
+        } = parse_all(&[(
             "buttons",
             buttons(vec![reply_button(&[("action", s("reply"))])]),
         )]);
@@ -463,7 +489,12 @@ mod tests {
 
     #[test]
     fn only_the_first_reply_button_opens_a_field() {
-        let (n, actions, _, reply) = parse_all(&[(
+        let PostNotification {
+            notification: n,
+            actions,
+            reply,
+            ..
+        } = parse_all(&[(
             "buttons",
             buttons(vec![
                 reply_button(&[("label", s("Reply")), ("action", s("first"))]),
@@ -483,7 +514,11 @@ mod tests {
 
     #[test]
     fn a_reply_button_needs_an_action() {
-        let (n, _, _, reply) = parse_all(&[(
+        let PostNotification {
+            notification: n,
+            reply,
+            ..
+        } = parse_all(&[(
             "buttons",
             buttons(vec![reply_button(&[("label", s("Reply"))])]),
         )]);
@@ -499,7 +534,11 @@ mod tests {
             vec![("default-action", Value::U32(1))],
             vec![("default-action-target", s("orphan"))],
         ] {
-            let (n, _, default, _) = parse_all(&entries);
+            let PostNotification {
+                notification: n,
+                default_action: default,
+                ..
+            } = parse_all(&entries);
             assert_eq!(default, None);
             assert!(!n.actions.has_default());
         }

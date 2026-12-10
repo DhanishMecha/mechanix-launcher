@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use mecha_wayland::prelude::*;
-use notifications::post::{PortalActionInvoked, PostNotification, WithdrawNotification};
+use notifications::post::{PortalActionInvoked, WithdrawNotification};
 
 use super::{parse, sender};
 use crate::{ACCESS_DENIED, FRONTEND, PORTAL_PATH};
@@ -161,18 +161,11 @@ fn add(app: &mut App, call: &IncomingCall) {
             .reply_error(call, INVALID_ARGS, "Unknown app");
         return;
     };
-    let (card, actions, default_action, reply) = {
+    let post = {
         let installed = app.resource::<sender::Installed>();
-        parse::notification(&sender, &notification, &installed.icon_dirs)
+        parse::notification(&sender, app_id, id, &notification, &installed.icon_dirs)
     };
-    app.signal(PostNotification {
-        app_id,
-        id,
-        notification: card,
-        actions,
-        default_action,
-        reply,
-    });
+    app.signal(post);
     app.resource_mut::<DBus>().reply(call, &());
 }
 
