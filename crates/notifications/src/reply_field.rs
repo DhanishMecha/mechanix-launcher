@@ -27,6 +27,7 @@ impl Widget for ReplyField {
         let card = b.card;
 
         s.on::<ActionPressed>(me, |ctx, _| open(ctx, true));
+        s.on::<Clicked>(me, |ctx, _| ctx.stop_propagation());
 
         let font = s.font(FontWeight::Regular);
 

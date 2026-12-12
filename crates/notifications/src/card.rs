@@ -1,13 +1,14 @@
+use crate::actions::DEFAULT;
 use crate::card_actions::{CardActions, CardActionsBuilder};
 use crate::card_drag::{CardDrag, Moved, Settle};
 use crate::card_icon::{CardIconBuilder, UpdateIcon};
 use crate::card_options::{self, CardOption, CardOptions, CardOptionsBuilder, CardOptionsPressed};
 use crate::count_badge::{CountBadge, CountBadgeBuilder};
 use crate::dbus_spec::{NOTIFICATIONS_EXPIRY, NOTIFIFICATION_DISMISSED};
-use crate::group::OpenGroup;
+use crate::group::{CardGroup, OpenGroup};
 use crate::millis::Millis;
 use crate::notification_store::Entry;
-use crate::notify_signal::NotificationSignal::{RemoveNotification, ShowOptions};
+use crate::notify_signal::NotificationSignal::{InvokeAction, RemoveNotification, ShowOptions};
 use crate::rich_text::RichTextBuilder;
 use crate::rich_text::RichTextExt;
 use crate::style::{size, space, text};
@@ -23,6 +24,8 @@ pub struct CardBuilder {
 
 pub struct Card {
     pub notification_id: u32,
+    /// Whether a tap invokes the notification's default action.
+    has_default: bool,
     drag: CardDrag,
     content: Handle<Div>,
     options: Handle<CardOptions>,
@@ -105,6 +108,7 @@ impl Widget for Card {
             },
         );
 
+        let has_default = b.entry.notification.actions.has_default();
         let app_actions = std::mem::take(&mut b.entry.notification.actions);
         let actions = s.spawn(
             column,
@@ -165,7 +169,7 @@ impl Widget for Card {
                 let offset = ctx.me().drag.cancel();
                 set_offset(ctx, offset);
             })
-            .on::<Clicked>(content.id(), |ctx, _| {
+            .on::<Clicked>(content.id(), move |ctx, _| {
                 if ctx.me().drag.ended_in_swipe() {
                     return;
                 }
@@ -173,14 +177,28 @@ impl Widget for Card {
                     set_offset(ctx, 0.0);
                     return;
                 }
+                // The default action, when the card is alone in its group or
+                // the group is open; a closed group of several opens instead.
                 let me = ctx.handle();
-                if let Some(cards) = ctx.tree().parent(me) {
+                let Some(cards) = ctx.tree().parent(me) else {
+                    return;
+                };
+                let alone = ctx.tree().children(cards).map_or(0, <[NodeId]>::len) == 1;
+                let open = ctx
+                    .tree()
+                    .parent(cards)
+                    .and_then(|group| ctx.widget::<CardGroup>(group))
+                    .is_some_and(|group| group.expanded);
+                if ctx.me().has_default && (alone || open) {
+                    ctx.signal(InvokeAction(id, DEFAULT.into()));
+                } else {
                     ctx.emit(OpenGroup, cards);
                 }
             });
 
         s.on::<UpdateCard>(me, move |ctx, e| {
             let entry = &e.0;
+            ctx.me().has_default = entry.notification.actions.has_default();
             ctx.at(summary)
                 .unwrap()
                 .set_text(entry.notification.summary.clone());
@@ -235,6 +253,7 @@ impl Widget for Card {
         });
         Card {
             notification_id: b.entry.id,
+            has_default,
             drag: CardDrag::default(),
             content,
             options,
