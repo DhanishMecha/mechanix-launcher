@@ -6,6 +6,7 @@
 //! [`PORTAL_PATH`]:
 //!
 //! - `appchooser`: `org.freedesktop.impl.portal.AppChooser`.
+//! - `inhibit`: `org.freedesktop.impl.portal.Inhibit`.
 //!
 //! The frontend finds this backend through `resources/mechanix.portal`,
 //! and picks it for the interfaces `resources/mechanix-portals.conf`
@@ -13,6 +14,7 @@
 //! comes next.
 
 mod appchooser;
+mod inhibit;
 mod name;
 
 use mecha_wayland::prelude::*;
@@ -30,7 +32,9 @@ pub struct PortalModule;
 impl Module for PortalModule {
     fn install(self, app: &mut App) {
         // Served before the name is asked for, so no call finds it missing.
-        if !appchooser::install(app, BusId::Session) {
+        let chooser = appchooser::install(app, BusId::Session);
+        let inhibit = inhibit::install(app, BusId::Session);
+        if !chooser && !inhibit {
             return;
         }
         name::install(app, BusId::Session);
