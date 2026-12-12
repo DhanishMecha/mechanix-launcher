@@ -1,5 +1,3 @@
-/// The key of the action a tap on the card invokes. It is not shown as a
-/// button.
 pub const DEFAULT: &str = "default";
 
 /// The key of the button that opens a field to reply in.

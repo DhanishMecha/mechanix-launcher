@@ -26,9 +26,6 @@ pub struct Card {
     pub notification_id: u32,
     /// Whether a tap invokes the notification's default action.
     has_default: bool,
-    /// Set by [`take_tap`]: the tap that reaches the content next was on
-    /// one of its buttons or its reply field, so it is not the card's.
-    tap_taken: bool,
     drag: CardDrag,
     content: Handle<Div>,
     options: Handle<CardOptions>,
@@ -173,9 +170,6 @@ impl Widget for Card {
                 set_offset(ctx, offset);
             })
             .on::<Clicked>(content.id(), move |ctx, _| {
-                if std::mem::take(&mut ctx.me().tap_taken) {
-                    return;
-                }
                 if ctx.me().drag.ended_in_swipe() {
                     return;
                 }
@@ -260,22 +254,12 @@ impl Widget for Card {
         Card {
             notification_id: b.entry.id,
             has_default,
-            tap_taken: false,
             drag: CardDrag::default(),
             content,
             options,
             badge,
             actions,
         }
-    }
-}
-
-/// Keep the tap being handled from invoking `card`'s default action: a
-/// tap reaches every node under it, deepest first, so the content sees a
-/// tap on a button inside it after the button.
-pub(crate) fn take_tap<W: Widget>(ctx: &mut Context<'_, W>, card: NodeId) {
-    if let Some(card) = ctx.widget_mut::<Card>(card) {
-        card.tap_taken = true;
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::action_button::{ActionButton, ActionButtonBuilder};
 use crate::actions::NotificationActions;
-use crate::card::{Card, take_tap};
+use crate::card::Card;
 use crate::notify_signal::NotificationSignal::InvokeAction;
 use crate::style::space;
 use mecha_wayland::prelude::*;
@@ -35,7 +35,7 @@ impl Widget for CardActions {
         });
 
         let card = b.card;
-        s.on::<Clicked>(me, move |ctx, _| take_tap(ctx, card));
+        s.on::<Clicked>(me, |ctx, _| ctx.stop_propagation());
         let mut buttons = Vec::new();
         for (key, label) in b.actions.buttons() {
             let button = s.spawn(
