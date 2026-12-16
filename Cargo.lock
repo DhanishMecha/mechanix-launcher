@@ -1315,10 +1315,13 @@ name = "notifications"
 version = "0.1.0"
 dependencies = [
  "assets",
+ "dbus",
  "mecha-wayland",
  "media-widgets",
  "screen",
  "services",
+ "tracing",
+ "wayland",
 ]
 
 [[package]]
@@ -1507,6 +1510,7 @@ dependencies = [
  "assets",
  "dbus",
  "mecha-wayland",
+ "notifications",
  "prompt",
  "tracing",
 ]
