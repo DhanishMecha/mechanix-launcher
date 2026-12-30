@@ -81,20 +81,22 @@ fn on_notification(app: &mut App, e: &NotificationSignal) {
         return;
     }
     let uri = match &app.resource::<Told>().0 {
-        Some((told, portal)) if told == id => portal.check_uri.clone(),
+        Some((told, portal)) if told == id && is_web_page(&portal.check_uri) => {
+            portal.check_uri.clone()
+        }
         _ => return,
     };
     open(app, &uri);
+}
+
+fn is_web_page(uri: &str) -> bool {
+    uri.starts_with("http://") || uri.starts_with("https://")
 }
 
 /// Open `uri` in the browser, once the activation token that lets its
 /// window take the focus is answered. It is the page connectivity is checked
 /// with, which the network redirects to its login page.
 fn open(app: &mut App, uri: &str) {
-    if !(uri.starts_with("http://") || uri.starts_with("https://")) {
-        tracing::error!("captive portal: {uri:?} is not a web page, not opening it");
-        return;
-    }
     // No app ID: the portal picks the browser.
     let request = request_activation_token(app, "");
     app.resource_mut::<Opening>().waiting = Some((request, uri.to_owned()));
@@ -134,8 +136,17 @@ fn on_reply(app: &mut App, e: &MethodReply) {
     }
 }
 
-/// Add the notification about `portal`; its ID.
+/// Add the notification about `portal`; its ID. With no web page to open, a
+/// tap on it isn't offered.
 fn tell(app: &mut App, portal: &CaptivePortal) -> u32 {
+    let mut actions = Vec::new();
+    if is_web_page(&portal.check_uri) {
+        // The label isn't shown: it is the tap on the card.
+        actions.push((DEFAULT.into(), TITLE.into()));
+    } else {
+        let uri = &portal.check_uri;
+        tracing::error!("captive portal: {uri:?} is not a web page, it can't be opened");
+    }
     let notify = Notify {
         replaces_id: None,
         notification: Notification {
@@ -144,8 +155,7 @@ fn tell(app: &mut App, portal: &CaptivePortal) -> u32 {
             // Not parsed: the name is the network's, not markup.
             body: Markup::plain(portal.ssid.as_deref().unwrap_or(UNNAMED)),
             image: Some(Image::Glyph(assets::icons::wifi::HIGH)),
-            // The label isn't shown: it is the tap on the card.
-            actions: NotificationActions::from_pairs(vec![(DEFAULT.into(), TITLE.into())]),
+            actions: NotificationActions::from_pairs(actions),
             ..Notification::default()
         },
     };
@@ -306,9 +316,13 @@ mod tests {
     #[test]
     fn only_a_web_page_is_opened() {
         let mut bus = installed_with_bus();
-        appears_at(&mut bus.app, Some("Cafe"), "file:///etc/passwd");
-        let id = kept(&bus.app)[0].0;
-        assert!(tap(&mut bus, id).is_empty());
+        for uri in ["file:///etc/passwd", ""] {
+            appears_at(&mut bus.app, Some("Cafe"), uri);
+            assert_eq!(texts(&bus.app), [says("Cafe")], "still told");
+            let (id, notification) = kept(&bus.app).remove(0);
+            assert!(!notification.actions.has_default());
+            assert!(tap(&mut bus, id).is_empty());
+        }
     }
 
     #[test]
