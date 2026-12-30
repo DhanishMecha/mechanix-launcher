@@ -4,6 +4,7 @@ mod nav_gestures;
 use app_drawer::AppDrawer;
 use apps::{IconThemeModule, LaunchPlaceholder, RegistryModule};
 use bluetooth_agent::BluetoothAgentModule;
+use captive_portal::CaptivePortalModule;
 use control_center::app_screens::AppScreen;
 use control_center::{ControlCenterScreen, select_screen};
 use home::HomeScreen;
@@ -357,6 +358,7 @@ fn main() -> std::process::ExitCode {
         .add_module(NetworkAgentModule)
         .add_module(KeyringPrompterModule)
         .add_module(ObexAgentModule)
+        .add_module(CaptivePortalModule)
         .add_module(PortalModule);
     app.add_module(KeyboardModule { bottom_gap });
     app.add_module(QuickSettingsModule)

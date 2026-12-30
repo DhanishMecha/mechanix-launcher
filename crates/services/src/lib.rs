@@ -26,8 +26,8 @@ pub use mxpowerd::{
     AppHold, HoldKind, KeepAwake, MxpowerdModule, PowerMenuRequested, SetKeepAwake,
 };
 pub use network_manager::{
-    APUpdate, NetworkManagerModule, SetWifiEnabled, StateUpdate, WifiConnection,
-    WifiConnectionChanged, WifiState,
+    APUpdate, CaptivePortal, CaptivePortalChanged, NetworkManagerModule, SetWifiEnabled,
+    StateUpdate, WifiConnection, WifiConnectionChanged, WifiState,
 };
 pub use power::{LogOut, PowerModule, PowerOff, Restart, Suspend};
 pub use session::{

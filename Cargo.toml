@@ -27,6 +27,7 @@ bluetooth-agent.workspace = true
 network-agent.workspace = true
 keyring-prompter.workspace = true
 obex-agent.workspace = true
+captive-portal.workspace = true
 portal.workspace = true
 services.workspace = true
 input-devices.workspace = true
@@ -60,6 +61,7 @@ members = [
     "crates/agents/keyring-prompter",
     "crates/prompt",
     "crates/agents/obex-agent",
+    "crates/captive-portal",
     "crates/portal",
     "crates/settings",
     "crates/osd",
@@ -102,6 +104,7 @@ network-agent = { path = "crates/agents/network-agent" }
 keyring-prompter = { path = "crates/agents/keyring-prompter" }
 prompt = { path = "crates/prompt" }
 obex-agent = { path = "crates/agents/obex-agent" }
+captive-portal = { path = "crates/captive-portal" }
 portal = { path = "crates/portal" }
 settings = { path = "crates/settings" }
 input-devices = { path = "crates/input-devices" }

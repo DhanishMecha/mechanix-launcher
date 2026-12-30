@@ -27,6 +27,16 @@ pub enum WifiConnection {
 pub struct WifiConnectionChanged(pub WifiConnection);
 impl Signal for WifiConnectionChanged {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptivePortal {
+    pub ssid: Option<String>,
+    pub check_uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptivePortalChanged(pub Option<CaptivePortal>);
+impl Signal for CaptivePortalChanged {}
+
 pub(super) fn connection_change(
     old_state: u32,
     new_state: u32,

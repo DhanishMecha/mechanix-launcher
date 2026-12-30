@@ -3050,3 +3050,149 @@ fn another_process_taking_the_name_is_read_afresh() {
     initialize_ap(&mut app, &device, &ap, b"Office", 70);
     assert_initialized(&app, &device, &ap);
 }
+
+const CHECK_URI: &str = "http://check.example/";
+
+#[derive(Default)]
+struct PortalChanges(Vec<Option<CaptivePortal>>);
+impl Resource for PortalChanges {}
+
+fn record_portal_changes(app: &mut App) {
+    app.init_resource::<PortalChanges>()
+        .system(|app: &mut App, e: &CaptivePortalChanged| {
+            app.resource_mut::<PortalChanges>().0.push(e.0.clone());
+        });
+}
+
+fn take_portal_changes(app: &mut App) -> Vec<Option<CaptivePortal>> {
+    std::mem::take(&mut app.resource_mut::<PortalChanges>().0)
+}
+
+fn portal(ssid: Option<&str>) -> Option<CaptivePortal> {
+    Some(CaptivePortal {
+        ssid: ssid.map(Into::into),
+        check_uri: CHECK_URI.into(),
+    })
+}
+
+fn connectivity_properties(connectivity: u32) -> PropMap {
+    PropMap::from_iter([
+        ("Connectivity".into(), Value::U32(connectivity)),
+        ("ConnectivityCheckUri".into(), Value::Str(CHECK_URI.into())),
+    ])
+}
+
+fn manager_change(app: &mut App, changed: PropMap, invalidated: &[&str]) {
+    let id = app.resource::<NMState>().properties_changed.unwrap();
+    let invalidated: Vec<String> = invalidated.iter().map(|&name| name.into()).collect();
+    let msg = Message::signal(
+        NM_MAIN_OBJ,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+    )
+    .with_sender(NM)
+    .with_body(&(NM, changed, invalidated));
+    app.signal(SignalReceived {
+        bus: BusId::System,
+        matches: vec![id].into(),
+        msg,
+    });
+    app.flush();
+}
+
+#[test]
+fn a_portal_there_at_startup_is_signalled_without_a_name() {
+    let (mut app, _peer) = setup();
+    record_portal_changes(&mut app);
+    let call = pending_call(&app, |kind| matches!(kind, CallType::GetAll));
+    let mut properties = manager_properties(&[]);
+    properties.extend(connectivity_properties(nm_connectivity::PORTAL));
+    reply_properties(&mut app, call, properties);
+    assert_eq!(take_portal_changes(&mut app), [portal(None)]);
+}
+
+#[test]
+fn full_connectivity_at_startup_signals_nothing() {
+    let (mut app, _peer) = setup();
+    record_portal_changes(&mut app);
+    let call = pending_call(&app, |kind| matches!(kind, CallType::GetAll));
+    let mut properties = manager_properties(&[]);
+    properties.extend(connectivity_properties(4));
+    reply_properties(&mut app, call, properties);
+    assert!(take_portal_changes(&mut app).is_empty());
+}
+
+#[test]
+fn a_portal_is_signalled_once_when_it_appears_and_once_when_it_goes() {
+    let (mut app, _peer, _device, _ap) = initialized();
+    record_portal_changes(&mut app);
+    manager_change(&mut app, connectivity_properties(3), &[]);
+    assert!(take_portal_changes(&mut app).is_empty());
+
+    for _ in 0..2 {
+        manager_change(
+            &mut app,
+            connectivity_properties(nm_connectivity::PORTAL),
+            &[],
+        );
+    }
+    // A change of something else leaves the portal as it is.
+    let wireless = PropMap::from_iter([("WirelessEnabled".into(), Value::Bool(true))]);
+    manager_change(&mut app, wireless, &[]);
+    assert_eq!(take_portal_changes(&mut app), [portal(Some("Office"))]);
+
+    for _ in 0..2 {
+        manager_change(&mut app, connectivity_properties(4), &[]);
+    }
+    assert_eq!(take_portal_changes(&mut app), [None]);
+}
+
+#[test]
+fn invalidated_connectivity_ends_the_portal() {
+    let (mut app, _peer, _device, _ap) = initialized();
+    record_portal_changes(&mut app);
+    manager_change(
+        &mut app,
+        connectivity_properties(nm_connectivity::PORTAL),
+        &[],
+    );
+    manager_change(&mut app, PropMap::new(), &["Connectivity"]);
+    assert_eq!(
+        take_portal_changes(&mut app),
+        [portal(Some("Office")), None]
+    );
+}
+
+#[test]
+fn a_portal_has_no_name_when_wifi_is_not_connected() {
+    let (mut app, _peer, device, _ap) = initialized();
+    record_portal_changes(&mut app);
+    app.resource_mut::<NMState>()
+        .wifi_devices
+        .get_mut(&device)
+        .unwrap()
+        .state = nm_device_state::DISCONNECTED;
+    manager_change(
+        &mut app,
+        connectivity_properties(nm_connectivity::PORTAL),
+        &[],
+    );
+    assert_eq!(take_portal_changes(&mut app), [portal(None)]);
+}
+
+#[test]
+fn network_manager_leaving_ends_the_portal() {
+    let (mut app, _peer, _device, _ap) = initialized();
+    record_portal_changes(&mut app);
+    owner_changed(&mut app, Some(":1.5"));
+    manager_change(
+        &mut app,
+        connectivity_properties(nm_connectivity::PORTAL),
+        &[],
+    );
+    owner_changed(&mut app, None);
+    assert_eq!(
+        take_portal_changes(&mut app),
+        [portal(Some("Office")), None]
+    );
+}

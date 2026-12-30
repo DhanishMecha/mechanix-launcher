@@ -7,7 +7,10 @@ mod events;
 mod trace;
 use trace::wifi_trace;
 
-pub use events::{APUpdate, StateUpdate, WifiConnection, WifiConnectionChanged, WifiState};
+pub use events::{
+    APUpdate, CaptivePortal, CaptivePortalChanged, StateUpdate, WifiConnection,
+    WifiConnectionChanged, WifiState,
+};
 
 /// Request a change to NetworkManager's software Wi-Fi switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,13 @@ mod nm_device_state {
     pub(super) const DEACTIVATING: EType = 110;
     /// disconnected and can connect to another network
     pub(super) const DISCONNECTED: EType = 30;
+}
+
+mod nm_connectivity {
+    type EType = u32;
+    pub(super) const UNKNOWN: EType = 0;
+    /// a login page intercepts the connectivity check
+    pub(super) const PORTAL: EType = 2;
 }
 
 enum CallType {
@@ -106,6 +116,10 @@ pub struct NMState {
     /// only relevant if networking_enabled and wireless_hardware_enabled are
     /// also true. Toggle this on and off in DBus to enable and disable wifi
     pub wireless_enabled: bool,
+    /// Overall connectivity; compared against nm_connectivity constants.
+    connectivity: u32,
+    /// The page NetworkManager requests to check connectivity.
+    connectivity_check_uri: String,
     /// Discovered Wi-Fi devices keyed by their object paths.
     wifi_devices: HashMap<ObjectPath, WifiDevice>,
     /// Wi-Fi device selected for UI events; the first discovered device is kept.
@@ -171,6 +185,8 @@ impl Module for NetworkManagerModule {
             networking_enabled: false,
             wireless_hardware_enabled: false,
             wireless_enabled: false,
+            connectivity: nm_connectivity::UNKNOWN,
+            connectivity_check_uri: String::new(),
             wifi_devices: HashMap::new(),
             current_device: None,
             subscriptions: HashMap::new(),
@@ -217,11 +233,11 @@ fn on_owner_changed(app: &mut App, event: &OwnerChanged) {
     }
 }
 
-/// Drop everything NetworkManager told us: its flags, devices, their
-/// matches and the reads in flight. Its own matches stay: they follow the
+/// Drop everything NetworkManager told us: its flags, connectivity,
+/// devices, their matches and the reads in flight. Its own matches stay: they follow the
 /// name, whoever owns it.
 fn forget(app: &mut App) {
-    let matches: Vec<MatchId> = {
+    let (matches, portal_change): (Vec<MatchId>, _) = {
         let mut state = app.resource_mut::<NMState>();
         state.networking_enabled = false;
         state.wireless_hardware_enabled = false;
@@ -229,8 +245,14 @@ fn forget(app: &mut App) {
         state.current_device = None;
         state.pending.clear();
         state.wifi_devices.clear();
-        state.subscriptions.drain().map(|(id, _)| id).collect()
+        let portal_change = set_connectivity(&mut state, nm_connectivity::UNKNOWN);
+        let matches = state.subscriptions.drain().map(|(id, _)| id).collect();
+        (matches, portal_change)
     };
+    if let Some(change) = portal_change {
+        wifi_trace!("-> CaptivePortalChanged: {:?}", change.0);
+        app.signal(change);
+    }
     let mut dbus = app.resource_mut::<DBus>();
     let mut bus = dbus.system();
     for id in matches {
@@ -404,6 +426,15 @@ fn on_signal_received(app: &mut App, event: &SignalReceived) {
                     changed_property::<bool>(&properties, name)
                 }
             });
+            if let Some(uri) = changed_property::<String>(&properties, "ConnectivityCheckUri") {
+                state.connectivity_check_uri = uri;
+            }
+            let connectivity = if invalidated.iter().any(|name| name == "Connectivity") {
+                Some(nm_connectivity::UNKNOWN)
+            } else {
+                changed_property::<u32>(&properties, "Connectivity")
+            };
+            let portal_change = connectivity.and_then(|new| set_connectivity(&mut state, new));
             if let Some(enabled) = networking_enabled {
                 state.networking_enabled = enabled;
             }
@@ -448,6 +479,10 @@ fn on_signal_received(app: &mut App, event: &SignalReceived) {
                 events::emit_ap_update(app, ssid, strength);
             } else {
                 wifi_trace!("Manager.PropertiesChanged: enabled, no selected device; no UI events");
+            }
+            if let Some(change) = portal_change {
+                wifi_trace!("-> CaptivePortalChanged: {:?}", change.0);
+                app.signal(change);
             }
             continue;
         }
@@ -721,6 +756,9 @@ fn on_method_reply(app: &mut App, event: &MethodReply) {
             state.wireless_hardware_enabled =
                 unwrap_property(&properties, "WirelessHardwareEnabled");
             state.wireless_enabled = unwrap_property(&properties, "WirelessEnabled");
+            state.connectivity_check_uri = unwrap_property(&properties, "ConnectivityCheckUri");
+            let connectivity = unwrap_property(&properties, "Connectivity");
+            let portal_change = set_connectivity(&mut state, connectivity);
             wifi_trace!(
                 "Manager.GetAll reply: networking {} -> {}, hardware {} -> {}, wireless {} -> {}",
                 old_flags.0,
@@ -757,6 +795,10 @@ fn on_method_reply(app: &mut App, event: &MethodReply) {
                 events::emit_ap_update(app, ssid, strength);
             } else {
                 wifi_trace!("Manager.GetAll reply: enabled, waiting for device discovery");
+            }
+            if let Some(change) = portal_change {
+                wifi_trace!("-> CaptivePortalChanged: {:?}", change.0);
+                app.signal(change);
             }
 
             // Request all properties on devices
@@ -992,6 +1034,29 @@ fn on_method_reply(app: &mut App, event: &MethodReply) {
             }
         }
     }
+}
+
+/// Store the overall connectivity. Returns the signal to raise when a captive
+/// portal appeared or went away, and None when neither did.
+fn set_connectivity(state: &mut NMState, connectivity: u32) -> Option<CaptivePortalChanged> {
+    let was_portal = state.connectivity == nm_connectivity::PORTAL;
+    let is_portal = connectivity == nm_connectivity::PORTAL;
+    state.connectivity = connectivity;
+    if was_portal == is_portal {
+        return None;
+    }
+    Some(CaptivePortalChanged(is_portal.then(|| CaptivePortal {
+        ssid: connected_ssid(state),
+        check_uri: state.connectivity_check_uri.clone(),
+    })))
+}
+
+/// The SSID the selected device is connected to, if known.
+fn connected_ssid(state: &NMState) -> Option<String> {
+    let device = state.wifi_devices.get(state.current_device.as_ref()?)?;
+    let ap = device.active_ap.as_ref()?;
+    (device.state == nm_device_state::ACTIVE && !ap.ssid.is_empty())
+        .then(|| String::from_utf8_lossy(&ap.ssid).into_owned())
 }
 
 /// Helper function
